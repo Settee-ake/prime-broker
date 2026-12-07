@@ -1,0 +1,9 @@
+packages:
+  - "packages/*"
+  - "apps/*"
+
+allowBuilds:
+  esbuild: true
+  bufferutil: true
+  utf-8-validate: true
+  "@reown/appkit": true

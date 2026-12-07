@@ -1,0 +1,12 @@
+{
+  "name": "solana-prime-broker",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev:engine": "pnpm --filter @prime-broker/engine dev",
+    "dev:web": "pnpm --filter @prime-broker/web dev",
+    "build": "pnpm -r build",
+    "test:engine": "pnpm --filter @prime-broker/engine test",
+    "test:program": "cargo test --manifest-path programs/prime-vault/Cargo.toml"
+  }
+}

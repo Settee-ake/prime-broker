@@ -1,0 +1,9 @@
+node_modules/
+dist/
+build/
+target/
+.env
+.env.local
+*.log
+.prime-state.json
+.DS_Store
