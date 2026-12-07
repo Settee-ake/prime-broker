@@ -491,10 +491,10 @@ body {
   letter-spacing: -0.02em;
 }
 
-/* Middle Row: Chart (flex) + Orderbook (276px) */
+/* Middle Row: Chart (flex) + Orderbook (292px) */
 .bp-mid-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 276px;
+  grid-template-columns: minmax(0, 1fr) 292px;
   gap: 8px;
   min-height: 430px;
 }
@@ -516,13 +516,14 @@ body {
 }
 
 .bp-seg-tab {
-  padding: 5px 11px;
+  padding: 5px 10px;
   border-radius: 8px;
   border: none;
   background: transparent;
   color: var(--text-med);
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 150ms ease, color 150ms ease;
 }
@@ -589,7 +590,8 @@ body {
 
 .bp-book-cols {
   display: grid;
-  grid-template-columns: 1.15fr 0.9fr 1fr;
+  grid-template-columns: 1.05fr 0.95fr 1fr;
+  gap: 8px;
   padding: 6px 12px;
   font-size: 11px;
   font-weight: 500;
@@ -611,11 +613,12 @@ body {
 .bp-book-row {
   position: relative;
   display: grid;
-  grid-template-columns: 1.15fr 0.9fr 1fr;
+  grid-template-columns: 1.05fr 0.95fr 1fr;
+  gap: 8px;
   align-items: center;
   padding: 2.5px 6px;
   border-radius: 4px;
-  font-size: 11.5px;
+  font-size: 11px;
   cursor: pointer;
   overflow: hidden;
   transition: background-color 120ms ease;
@@ -625,8 +628,8 @@ body {
   background: var(--row-hover);
 }
 
-.bp-book-row span:nth-child(2),
-.bp-book-row span:nth-child(3) {
+.bp-book-row > span:nth-of-type(2),
+.bp-book-row > span:nth-of-type(3) {
   text-align: right;
   position: relative;
   z-index: 1;

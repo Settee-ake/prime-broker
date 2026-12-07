@@ -551,7 +551,7 @@ export default function App() {
                         });
                       }}
                     >
-                      + 1-Click {symbol} Hedge (92.5% Margin Saved)
+                      + 1-Click {symbol} Hedge
                     </button>
                   )}
                 </div>
