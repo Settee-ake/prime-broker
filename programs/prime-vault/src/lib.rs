@@ -1,0 +1,100 @@
+pub mod error;
+pub mod instructions;
+pub mod margin;
+pub mod state;
+
+use borsh::BorshDeserialize;
+use phoenix_rise::ix::constants::compute_discriminant;
+use pinocchio::account_info::AccountInfo;
+use pinocchio::program_error::ProgramError;
+use pinocchio::pubkey::Pubkey;
+use pinocchio::{ProgramResult, entrypoint, msg};
+
+use crate::error::PrimeError;
+use crate::instructions::{
+    attest_pacifica_fill::{self, AttestPacificaFillParams},
+    deposit_withdraw::{self, CollateralParams},
+    execute_phoenix_cpi::{self, ExecutePhoenixOrderParams},
+    init_vault::{self, InitVaultParams},
+};
+
+pinocchio_pubkey::declare_id!("4Xq62F6CTHKGELMntrtNB6wmRVzqVorWb5k1gdRyMr7h");
+
+entrypoint!(process_instruction);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrimeInstruction {
+    InitVault,
+    Deposit,
+    Withdraw,
+    ExecutePhoenixOrder,
+    AttestPacificaFill,
+}
+
+impl PrimeInstruction {
+    pub fn from_tag(tag: &[u8]) -> Option<Self> {
+        if tag == compute_discriminant("global:init_vault") {
+            return Some(Self::InitVault);
+        }
+        if tag == compute_discriminant("global:deposit") {
+            return Some(Self::Deposit);
+        }
+        if tag == compute_discriminant("global:withdraw") {
+            return Some(Self::Withdraw);
+        }
+        if tag == compute_discriminant("global:execute_phoenix_order") {
+            return Some(Self::ExecutePhoenixOrder);
+        }
+        if tag == compute_discriminant("global:attest_pacifica_fill") {
+            return Some(Self::AttestPacificaFill);
+        }
+        None
+    }
+}
+
+pub fn process_instruction(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    instruction_data: &[u8],
+) -> ProgramResult {
+    if program_id != &ID {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    if instruction_data.len() < 8 {
+        return Err(PrimeError::InvalidInstructionData.into());
+    }
+
+    let (tag, payload) = instruction_data.split_at(8);
+    let ix = PrimeInstruction::from_tag(tag).ok_or_else(|| {
+        msg!("prime-vault: unknown instruction discriminator");
+        ProgramError::from(PrimeError::InvalidInstructionData)
+    })?;
+
+    match ix {
+        PrimeInstruction::InitVault => {
+            let params = InitVaultParams::try_from_slice(payload)
+                .map_err(|_| PrimeError::InvalidInstructionData)?;
+            init_vault::process(accounts, &params)
+        }
+        PrimeInstruction::Deposit => {
+            let params = CollateralParams::try_from_slice(payload)
+                .map_err(|_| PrimeError::InvalidInstructionData)?;
+            deposit_withdraw::process_deposit(accounts, &params)
+        }
+        PrimeInstruction::Withdraw => {
+            let params = CollateralParams::try_from_slice(payload)
+                .map_err(|_| PrimeError::InvalidInstructionData)?;
+            deposit_withdraw::process_withdraw(accounts, &params)
+        }
+        PrimeInstruction::ExecutePhoenixOrder => {
+            let params = ExecutePhoenixOrderParams::try_from_slice(payload)
+                .map_err(|_| PrimeError::InvalidInstructionData)?;
+            execute_phoenix_cpi::process(accounts, &params)
+        }
+        PrimeInstruction::AttestPacificaFill => {
+            let params = AttestPacificaFillParams::try_from_slice(payload)
+                .map_err(|_| PrimeError::InvalidInstructionData)?;
+            attest_pacifica_fill::process(accounts, &params)
+        }
+    }
+}

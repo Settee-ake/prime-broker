@@ -1,0 +1,20 @@
+[package]
+name = "prime-vault"
+version = "0.1.0"
+edition = "2024"
+description = "Solana Prime Broker unified cross-venue margin vault with Phoenix Perps Pinocchio CPI"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+borsh = { version = "1.5", features = ["derive"] }
+phoenix-rise = { version = "0.17.0", default-features = false, features = ["cpi"] }
+pinocchio = "0.9.3"
+pinocchio-pubkey = "0.3.0"
+solana-pubkey = { version = "4.2", features = ["curve25519"] }
+
+[lints.rust.unexpected_cfgs]
+check-cfg = ['cfg(target_os, values("solana"))']
+level = "allow"
