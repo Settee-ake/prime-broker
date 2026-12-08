@@ -16,6 +16,11 @@ pub enum PrimeError {
     InvalidProgramId = 6010,
     AccountNotLiquidatable = 6011,
     InvalidVenueCode = 6012,
+    VaultPaused = 6013,
+    TimelockNotElapsed = 6014,
+    NoPendingChange = 6015,
+    InvalidConfig = 6016,
+    AttestationLimitExceeded = 6017,
 }
 
 impl From<PrimeError> for ProgramError {

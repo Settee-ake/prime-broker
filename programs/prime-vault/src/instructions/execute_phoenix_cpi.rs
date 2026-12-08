@@ -108,6 +108,7 @@ pub fn process(accounts: &[AccountInfo], params: &ExecutePhoenixOrderParams) -> 
     if caller.key() != &account.owner && caller.key() != &config.keeper {
         return Err(PrimeError::UnauthorizedAuthority.into());
     }
+    crate::governance::ensure_not_paused(&config)?;
 
     let (expected_phx_auth, phx_bump) =
         find_program_address(&[PHOENIX_TRADER_AUTHORITY_SEED], &crate::ID);

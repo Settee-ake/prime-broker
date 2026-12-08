@@ -5,6 +5,14 @@ use crate::error::PrimeError;
 
 /// Synchronized with the 24-market Prime Broker engine registry.
 pub const MAX_MARKETS: usize = 24;
+/// Shortest allowed delay between proposing and applying a config change.
+#[cfg(not(feature = "devnet"))]
+pub const MIN_TIMELOCK_SECS: u32 = 86_400;
+#[cfg(feature = "devnet")]
+pub const MIN_TIMELOCK_SECS: u32 = 60;
+/// BPF Upgradeable Loader (`BPFLoaderUpgradeab1e11111111111111111111111`).
+pub const BPF_LOADER_UPGRADEABLE_ID: [u8; 32] =
+    pinocchio_pubkey::pubkey!("BPFLoaderUpgradeab1e11111111111111111111111");
 pub const VAULT_SEED: &[u8] = b"prime_vault";
 pub const MARGIN_SEED: &[u8] = b"margin";
 pub const PHOENIX_TRADER_AUTHORITY_SEED: &[u8] = b"phoenix_authority";
@@ -59,6 +67,37 @@ pub struct PrimeVaultConfig {
     pub total_deposits_usdc: u64,
     /// Protocol insurance fund accumulated from liquidations (6 decimals).
     pub insurance_fund_usdc: u64,
+    /// Can pause the vault and cancel a pending change immediately; cannot change config.
+    pub guardian: [u8; 32],
+    /// While paused: no deposits, fills or Phoenix orders. Withdrawals and liquidations still work.
+    pub paused: bool,
+    /// Delay (seconds) every config change must wait between proposal and application.
+    pub timelock_secs: u32,
+    /// Largest realized PnL (6 decimals, absolute) a single keeper attestation may credit or debit.
+    pub max_attested_pnl_usdc: u64,
+    /// Config change waiting out the timelock, if any.
+    pub pending: Option<PendingConfig>,
+}
+
+/// A proposed replacement for every mutable config field, applied atomically after `eta`.
+#[derive(Debug, Clone, BorshSerialize, BorshDeserialize, PartialEq, Eq)]
+pub struct ConfigProposal {
+    pub admin: [u8; 32],
+    pub keeper: [u8; 32],
+    pub guardian: [u8; 32],
+    pub initial_margin_bps: u16,
+    pub maintenance_margin_bps: u16,
+    pub hedge_basis_buffer_bps: u16,
+    pub liquidation_penalty_bps: u16,
+    pub timelock_secs: u32,
+    pub max_attested_pnl_usdc: u64,
+}
+
+#[derive(Debug, Clone, BorshSerialize, BorshDeserialize, PartialEq, Eq)]
+pub struct PendingConfig {
+    pub proposal: ConfigProposal,
+    /// Unix timestamp after which anyone may apply the change.
+    pub eta: i64,
 }
 
 /// Per-market 4-venue position state for a single user.

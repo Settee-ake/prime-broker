@@ -8,6 +8,10 @@ publish = false
 [lib]
 crate-type = ["cdylib", "lib"]
 
+[features]
+# Shorter minimum timelock (60s) for devnet rehearsals. Never build mainnet with this.
+devnet = []
+
 [dependencies]
 borsh = { version = "1.5", features = ["derive"] }
 phoenix-rise = { version = "0.17.0", default-features = false, features = ["cpi"] }
