@@ -292,23 +292,30 @@ body {
 }
 
 .bp-logo {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: var(--btn-primary-bg);
-  color: var(--btn-primary-text);
   display: flex;
   align-items: center;
-  justify-content: center;
-  font-weight: 800;
-  font-size: 16px;
-  margin-bottom: 10px;
+  gap: 8px;
+  flex-shrink: 0;
+  padding-right: 6px;
   cursor: pointer;
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.bp-logo-img {
+  height: 22px;
+  width: auto;
+  display: block;
+}
+
+.bp-logo-tag {
+  font-weight: 600;
+  font-size: 15px;
+  letter-spacing: -0.01em;
+  color: var(--text-high, currentColor);
 }
 
 .bp-logo:hover {
-  transform: scale(1.06);
+  opacity: 0.85;
 }
 
 /* Main Content Area */
