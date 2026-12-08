@@ -1,39 +1,60 @@
 import { useEffect, useMemo, useState } from "react";
 import { PriceChart } from "./PriceChart";
 import { usePrimeAuth } from "./PrivyAuth";
-import type {
-  CandlePoint,
-  FundingArbOpportunity,
-  MarketSymbol,
-  PrimeAccountState,
-  RoutePlan,
-  Side,
-  StressTestResult,
-  UnifiedBook,
-  VenueId,
+import {
+  ALL_VENUES,
+  VENUE_LABELS,
+  type CandlePoint,
+  type FundingArbOpportunity,
+  type MarketSymbol,
+  type PrimeAccountState,
+  type RoutePlan,
+  type Side,
+  type StressTestResult,
+  type TokenCategory,
+  type TokenListItem,
+  type UnifiedBook,
+  type VenueId,
 } from "./types";
 
-const MARKETS: MarketSymbol[] = [
+const QUICK_MARKETS: MarketSymbol[] = [
   "SOL",
   "BTC",
   "ETH",
   "HYPE",
   "SUI",
-  "AAVE",
+  "JUP",
   "DOGE",
-  "XRP",
+  "PUMP",
 ];
 
-const DEFAULT_SIZES: Record<MarketSymbol, number> = {
-  SOL: 100,
-  BTC: 0.25,
-  ETH: 5,
-  HYPE: 50,
-  SUI: 1000,
-  AAVE: 10,
-  DOGE: 10000,
-  XRP: 1000,
-};
+const ALL_MARKETS: MarketSymbol[] = [
+  "SOL", "BTC", "ETH", "HYPE", "SUI", "JUP", "AAVE", "DOGE",
+  "XRP", "AVAX", "BNB", "LINK", "ADA", "ARB", "LTC", "NEAR",
+  "UNI", "CRV", "ENA", "TAO", "WLD", "VIRTUAL", "PUMP", "FARTCOIN",
+];
+
+function defaultSizeFor(sym: MarketSymbol, mid?: number): number {
+  const presets: Partial<Record<MarketSymbol, number>> = {
+    SOL: 100,
+    BTC: 0.25,
+    ETH: 5,
+    HYPE: 50,
+    SUI: 1000,
+    JUP: 2000,
+    AAVE: 10,
+    DOGE: 10000,
+    XRP: 1000,
+    PUMP: 50000,
+    FARTCOIN: 2000,
+  };
+  if (presets[sym]) return presets[sym]!;
+  if (mid && mid > 0) {
+    const qty = 2000 / mid;
+    return qty >= 100 ? Math.round(qty) : Number(qty.toFixed(2));
+  }
+  return 100;
+}
 
 function fmtPrice(p: number | null | undefined) {
   if (!p || !Number.isFinite(p)) return "—";
@@ -78,8 +99,16 @@ export default function App() {
   const [side, setSide] = useState<Side>("buy");
   const [sizeInput, setSizeInput] = useState<string>("100");
   const [sliderPct, setSliderPct] = useState<number>(25);
+  const [selectedVenues, setSelectedVenues] = useState<VenueId[]>([...ALL_VENUES]);
   const [hedgeLongVenue, setHedgeLongVenue] = useState<VenueId>("phoenix");
+  const [hedgeShortVenue, setHedgeShortVenue] = useState<VenueId>("pacifica");
   const [vaultAmount, setVaultAmount] = useState<string>("5000");
+
+  // 24-Token Searchable Market Selector
+  const [tokens, setTokens] = useState<TokenListItem[]>([]);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [tokenSearch, setTokenSearch] = useState("");
+  const [tokenCategory, setTokenCategory] = useState<"ALL" | TokenCategory>("ALL");
 
   const [quote, setQuote] = useState<RoutePlan | null>(null);
   const [fundingOpps, setFundingOpps] = useState<FundingArbOpportunity[]>([]);
@@ -175,6 +204,10 @@ export default function App() {
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => alive && d?.opportunities && setFundingOpps(d.opportunities))
         .catch(() => {});
+      fetch("/api/tokens")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => alive && d?.tokens && setTokens(d.tokens))
+        .catch(() => {});
     };
     load();
     const t = setInterval(load, 20_000);
@@ -190,12 +223,16 @@ export default function App() {
       return;
     }
     const ctrl = new AbortController();
-    fetch(`/api/quote?symbol=${symbol}&side=${side}&size=${parsedSize}`, { signal: ctrl.signal })
+    const venuesParam = selectedVenues.join(",");
+    fetch(
+      `/api/quote?symbol=${symbol}&side=${side}&size=${parsedSize}&venues=${encodeURIComponent(venuesParam)}`,
+      { signal: ctrl.signal }
+    )
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => d && setQuote(d))
       .catch(() => {});
     return () => ctrl.abort();
-  }, [symbol, side, parsedSize, activeBook?.updatedAt]);
+  }, [symbol, side, parsedSize, selectedVenues, activeBook?.updatedAt]);
 
   useEffect(() => {
     if (centerTab !== "stress") return;
@@ -288,9 +325,47 @@ export default function App() {
   const openPositions = useMemo(() => {
     if (!account) return [];
     return Object.values(account.positions).filter(
-      (p) => Math.abs(p.phoenixBase) > 1e-6 || Math.abs(p.pacificaBase) > 1e-6
+      (p) =>
+        Math.abs(p.phoenixBase) > 1e-6 ||
+        Math.abs(p.pacificaBase) > 1e-6 ||
+        Math.abs(p.backpackBase ?? 0) > 1e-6 ||
+        Math.abs(p.imperialBase ?? 0) > 1e-6
     );
   }, [account]);
+
+  const activeTokenMeta = useMemo(
+    () => tokens.find((t) => t.symbol === symbol) ?? null,
+    [tokens, symbol]
+  );
+
+  const filteredTokens = useMemo(() => {
+    const q = tokenSearch.trim().toLowerCase();
+    return tokens.filter((t) => {
+      if (tokenCategory !== "ALL" && t.category !== tokenCategory) return false;
+      if (!q) return true;
+      return (
+        t.symbol.toLowerCase().includes(q) ||
+        t.name.toLowerCase().includes(q) ||
+        t.category.toLowerCase().includes(q)
+      );
+    });
+  }, [tokens, tokenSearch, tokenCategory]);
+
+  function selectMarket(m: MarketSymbol) {
+    setSymbol(m);
+    const mid = books[m]?.midPrice ?? tokens.find((t) => t.symbol === m)?.midPrice;
+    setSizeInput(String(defaultSizeFor(m, mid)));
+    setPickerOpen(false);
+  }
+
+  function toggleVenue(v: VenueId) {
+    setSelectedVenues((prev) => {
+      if (prev.includes(v)) {
+        return prev.length > 1 ? prev.filter((x) => x !== v) : prev;
+      }
+      return [...prev, v];
+    });
+  }
 
   const hedgePreview = useMemo(() => {
     const mid = activeBook?.midPrice ?? 0;
@@ -385,16 +460,13 @@ export default function App() {
         {/* Top Bar (52px) */}
         <header className="bp-topbar">
           <div className="bp-topbar-left">
-            {MARKETS.map((m) => {
-              const mid = books[m]?.midPrice;
+            {QUICK_MARKETS.map((m) => {
+              const mid = books[m]?.midPrice ?? tokens.find((t) => t.symbol === m)?.midPrice;
               return (
                 <button
                   key={m}
                   className={`bp-mkt-pill ${symbol === m ? "active" : ""}`}
-                  onClick={() => {
-                    setSymbol(m);
-                    setSizeInput(String(DEFAULT_SIZES[m]));
-                  }}
+                  onClick={() => selectMarket(m)}
                 >
                   <span>{m}</span>
                   {mid && mid > 0 ? (
@@ -405,6 +477,13 @@ export default function App() {
                 </button>
               );
             })}
+            <button
+              className="bp-mkt-pill bp-mkt-more"
+              onClick={() => setPickerOpen(true)}
+              title="Browse all 24 Solana perp markets"
+            >
+              <span>All {tokens.length || ALL_MARKETS.length} ▾</span>
+            </button>
           </div>
 
           <div className="bp-topbar-right">
@@ -448,14 +527,37 @@ export default function App() {
           <div className="bp-left-col">
             {/* Market Stats Ribbon */}
             <div className="bp-card bp-ticker-card">
-              <div className="bp-ticker-pair">
-                <div className="bp-coin-badge">{symbol.slice(0, 3)}</div>
-                <div>
-                  <span className="bp-pair-title">{symbol}</span>
-                  <span className="bp-pair-sub">-PERP</span>
+              <button
+                type="button"
+                className="bp-ticker-pair bp-ticker-picker-btn"
+                onClick={() => setPickerOpen(true)}
+                title="Switch market (24 tokens)"
+              >
+                {activeTokenMeta?.iconUrl ? (
+                  <img
+                    src={activeTokenMeta.iconUrl}
+                    alt={symbol}
+                    className="bp-coin-img"
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).style.display = "none";
+                    }}
+                  />
+                ) : (
+                  <div className="bp-coin-badge">{symbol.slice(0, 3)}</div>
+                )}
+                <div style={{ textAlign: "left" }}>
+                  <div>
+                    <span className="bp-pair-title">{symbol}</span>
+                    <span className="bp-pair-sub">-PERP ▾</span>
+                  </div>
+                  {activeTokenMeta && (
+                    <div className="c-low" style={{ fontSize: 10.5, lineHeight: 1.1 }}>
+                      {activeTokenMeta.name} · {activeTokenMeta.category}
+                    </div>
+                  )}
                 </div>
-                <span className="bp-lev-tag">10x</span>
-              </div>
+                <span className="bp-lev-tag">{activeTokenMeta?.maxLeverage ?? 10}x</span>
+              </button>
 
               <div className="bp-ticker-stats">
                 <div className="bp-stat">
@@ -463,7 +565,7 @@ export default function App() {
                     {fmtPrice(activeBook?.midPrice)}
                   </span>
                   <span className="bp-stat-label mono">
-                    Unified Mid
+                    4-Venue Mid
                   </span>
                 </div>
                 <div className="bp-stat">
@@ -473,27 +575,25 @@ export default function App() {
                   </span>
                 </div>
                 <div className="bp-stat">
-                  <span className="bp-stat-label">1H Funding Arb</span>
+                  <span className="bp-stat-label">Funding Arb</span>
                   <span className="bp-stat-val mono c-green">
                     {currentFunding
                       ? `${currentFunding.spreadAprPct.toFixed(1)}% APR`
                       : "—"}
                   </span>
                 </div>
-                <div className="bp-stat">
-                  <span className="bp-stat-label">Phoenix L1 CPI</span>
-                  <span className="bp-stat-val mono" style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                    <span className={`bp-dot ${activeBook?.venues.phoenix.healthy ? "green" : "red"}`} />
-                    {activeBook?.venues.phoenix.latencyMs ?? 0}ms
-                  </span>
-                </div>
-                <div className="bp-stat">
-                  <span className="bp-stat-label">Pacifica CLOB</span>
-                  <span className="bp-stat-val mono" style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                    <span className={`bp-dot ${activeBook?.venues.pacifica.healthy ? "green" : "red"}`} />
-                    {activeBook?.venues.pacifica.latencyMs ?? 0}ms
-                  </span>
-                </div>
+                {ALL_VENUES.map((v) => {
+                  const snap = activeBook?.venues?.[v];
+                  return (
+                    <div key={v} className="bp-stat">
+                      <span className="bp-stat-label">{VENUE_LABELS[v].short}</span>
+                      <span className="bp-stat-val mono" style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                        <span className={`bp-dot ${snap?.healthy ? "green" : "red"}`} />
+                        {snap?.healthy ? `${snap.latencyMs}ms` : "—"}
+                      </span>
+                    </div>
+                  );
+                })}
                 <div className="bp-stat">
                   <span className="bp-stat-label">Margin Saved</span>
                   <span className="bp-stat-val mono c-green">
@@ -546,8 +646,9 @@ export default function App() {
                         setTicketMode("hedge");
                         postJson("/api/hedge", {
                           symbol,
-                          size: DEFAULT_SIZES[symbol],
+                          size: defaultSizeFor(symbol, activeBook?.midPrice),
                           longVenue: "phoenix",
+                          shortVenue: "pacifica",
                         });
                       }}
                     >
@@ -574,7 +675,7 @@ export default function App() {
                           Live Cross-Venue Funding Yield Scanner
                         </div>
                         <div className="c-low" style={{ fontSize: 11.5 }}>
-                          Capture Phoenix vs. Pacifica funding spreads with 13.3× Prime Vault capital efficiency.
+                          Capture Phoenix, Pacifica &amp; Backpack funding spreads across 24 markets with 13.3× Prime Vault capital efficiency.
                         </div>
                       </div>
                     </div>
@@ -591,7 +692,7 @@ export default function App() {
                       </thead>
                       <tbody className="mono">
                         {fundingOpps.map((o) => {
-                          const canDeploy = MARKETS.includes(o.symbol as MarketSymbol);
+                          const canDeploy = ALL_MARKETS.includes(o.symbol as MarketSymbol);
                           return (
                             <tr key={o.symbol}>
                               <td style={{ fontWeight: 700 }}>{o.symbol}-PERP</td>
@@ -615,8 +716,9 @@ export default function App() {
                                       setSymbol(sym);
                                       postJson("/api/hedge", {
                                         symbol: sym,
-                                        size: DEFAULT_SIZES[sym],
+                                        size: defaultSizeFor(sym, o.phoenixMark || o.pacificaMark),
                                         longVenue: o.longVenue,
+                                        shortVenue: o.shortVenue,
                                       });
                                     }}
                                   >
@@ -787,7 +889,7 @@ export default function App() {
                     </button>
                   </div>
                   <span className="mono c-low" style={{ fontSize: 11 }}>
-                    PHX + PAC
+                    4 VENUES
                   </span>
                 </div>
 
@@ -816,7 +918,7 @@ export default function App() {
                           <span className="px-cell c-red">
                             {fmtPrice(lv.price)}
                             <span className={`bp-venue-tag ${lv.venue}`}>
-                              {lv.venue === "phoenix" ? "P" : "C"}
+                              {VENUE_LABELS[lv.venue].short[0]}
                             </span>
                           </span>
                           <span>{fmtSize(lv.size)}</span>
@@ -851,7 +953,7 @@ export default function App() {
                           <span className="px-cell c-green">
                             {fmtPrice(lv.price)}
                             <span className={`bp-venue-tag ${lv.venue}`}>
-                              {lv.venue === "phoenix" ? "P" : "C"}
+                              {VENUE_LABELS[lv.venue].short[0]}
                             </span>
                           </span>
                           <span>{fmtSize(lv.size)}</span>
@@ -873,45 +975,34 @@ export default function App() {
                     </div>
                   </>
                 ) : (
-                  <div className="bp-panel-body mono" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                    <div className="bp-kv-list">
-                      <div style={{ fontWeight: 700, marginBottom: 4 }} className="c-yellow">
-                        Phoenix Perps (Solana L1)
-                      </div>
-                      <div className="bp-kv">
-                        <span className="bp-kv-k">Best Bid / Ask</span>
-                        <span>
-                          {fmtPrice(activeBook?.venues.phoenix.bestBid)} / {fmtPrice(activeBook?.venues.phoenix.bestAsk)}
-                        </span>
-                      </div>
-                      <div className="bp-kv">
-                        <span className="bp-kv-k">Taker Fee</span>
-                        <span>3.5 bps</span>
-                      </div>
-                      <div className="bp-kv">
-                        <span className="bp-kv-k">Execution</span>
-                        <span>Pinocchio CPI</span>
-                      </div>
-                    </div>
-                    <div className="bp-kv-list">
-                      <div style={{ fontWeight: 700, marginBottom: 4 }} className="c-blue">
-                        Pacifica CLOB (Omnibus)
-                      </div>
-                      <div className="bp-kv">
-                        <span className="bp-kv-k">Best Bid / Ask</span>
-                        <span>
-                          {fmtPrice(activeBook?.venues.pacifica.bestBid)} / {fmtPrice(activeBook?.venues.pacifica.bestAsk)}
-                        </span>
-                      </div>
-                      <div className="bp-kv">
-                        <span className="bp-kv-k">Taker Fee</span>
-                        <span>4.0 bps</span>
-                      </div>
-                      <div className="bp-kv">
-                        <span className="bp-kv-k">Execution</span>
-                        <span>Ed25519 Attested</span>
-                      </div>
-                    </div>
+                  <div className="bp-panel-body mono" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    {ALL_VENUES.map((v) => {
+                      const snap = activeBook?.venues?.[v];
+                      const meta = VENUE_LABELS[v];
+                      return (
+                        <div key={v} className="bp-kv-list">
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                            <span style={{ fontWeight: 700, color: meta.color }}>
+                              {meta.name}
+                            </span>
+                            <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11 }}>
+                              <span className={`bp-dot ${snap?.healthy ? "green" : "red"}`} />
+                              {snap?.healthy ? `${snap.latencyMs}ms` : "offline"}
+                            </span>
+                          </div>
+                          <div className="bp-kv">
+                            <span className="bp-kv-k">Best Bid / Ask</span>
+                            <span>
+                              {fmtPrice(snap?.bestBid)} / {fmtPrice(snap?.bestAsk)}
+                            </span>
+                          </div>
+                          <div className="bp-kv">
+                            <span className="bp-kv-k">Execution</span>
+                            <span>{meta.path}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -970,8 +1061,10 @@ export default function App() {
                       <thead>
                         <tr>
                           <th>Market</th>
-                          <th>Phoenix L1</th>
-                          <th>Pacifica</th>
+                          <th>PHX</th>
+                          <th>PAC</th>
+                          <th>BPK</th>
+                          <th>IMP</th>
                           <th>Net Delta</th>
                           <th>Mark</th>
                           <th />
@@ -979,15 +1072,25 @@ export default function App() {
                       </thead>
                       <tbody>
                         {openPositions.map((p) => {
-                          const net = p.phoenixBase + p.pacificaBase;
+                          const bpk = p.backpackBase ?? 0;
+                          const imp = p.imperialBase ?? 0;
+                          const net = p.phoenixBase + p.pacificaBase + bpk + imp;
+                          const fmtLeg = (v: number) =>
+                            Math.abs(v) < 1e-6 ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(2)}`;
                           return (
                             <tr key={p.symbol}>
                               <td style={{ fontWeight: 700 }}>{p.symbol}-PERP</td>
-                              <td className={p.phoenixBase >= 0 ? "c-green" : "c-red"}>
-                                {p.phoenixBase >= 0 ? "+" : ""}{p.phoenixBase.toFixed(2)}
+                              <td className={p.phoenixBase > 0 ? "c-green" : p.phoenixBase < 0 ? "c-red" : "c-low"}>
+                                {fmtLeg(p.phoenixBase)}
                               </td>
-                              <td className={p.pacificaBase >= 0 ? "c-green" : "c-red"}>
-                                {p.pacificaBase >= 0 ? "+" : ""}{p.pacificaBase.toFixed(2)}
+                              <td className={p.pacificaBase > 0 ? "c-green" : p.pacificaBase < 0 ? "c-red" : "c-low"}>
+                                {fmtLeg(p.pacificaBase)}
+                              </td>
+                              <td className={bpk > 0 ? "c-green" : bpk < 0 ? "c-red" : "c-low"}>
+                                {fmtLeg(bpk)}
+                              </td>
+                              <td className={imp > 0 ? "c-green" : imp < 0 ? "c-red" : "c-low"}>
+                                {fmtLeg(imp)}
                               </td>
                               <td style={{ fontWeight: 700 }}>
                                 {Math.abs(net) < 0.01 ? (
@@ -1209,13 +1312,40 @@ export default function App() {
                   </div>
                 </div>
 
+                <div>
+                  <div className="bp-field-label">
+                    <span>Routing Venues</span>
+                    <span className="c-low mono" style={{ fontSize: 10.5 }}>
+                      {selectedVenues.length}/4 active
+                    </span>
+                  </div>
+                  <div className="bp-venue-toggles">
+                    {ALL_VENUES.map((v) => {
+                      const active = selectedVenues.includes(v);
+                      const healthy = activeBook?.venues?.[v]?.healthy;
+                      return (
+                        <button
+                          key={v}
+                          type="button"
+                          className={`bp-venue-chip ${active ? "active" : ""} ${v}`}
+                          onClick={() => toggleVenue(v)}
+                          title={`${VENUE_LABELS[v].name} (${VENUE_LABELS[v].path})`}
+                        >
+                          <span className={`bp-dot ${healthy ? "green" : "red"}`} />
+                          {VENUE_LABELS[v].short}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="bp-kv-list mono">
                   <div className="bp-kv">
                     <span className="bp-kv-k">Smart Route Split</span>
                     <span>
                       {quote && quote.legs.length > 0
                         ? quote.legs
-                            .map((l) => `${l.venue === "phoenix" ? "PHX" : "PAC"} ${l.sharePct.toFixed(0)}%`)
+                            .map((l) => `${VENUE_LABELS[l.venue].short} ${l.sharePct.toFixed(0)}%`)
                             .join(" · ")
                         : "—"}
                     </span>
@@ -1235,7 +1365,14 @@ export default function App() {
                 <button
                   className={`bp-cta ${side === "buy" ? "buy" : "sell"}`}
                   disabled={busy || !(parsedSize > 0)}
-                  onClick={() => postJson("/api/execute", { symbol, side, size: parsedSize })}
+                  onClick={() =>
+                    postJson("/api/execute", {
+                      symbol,
+                      side,
+                      size: parsedSize,
+                      venues: selectedVenues,
+                    })
+                  }
                 >
                   {busy
                     ? "Confirming on Solana…"
@@ -1248,24 +1385,40 @@ export default function App() {
               <>
                 <div>
                   <div className="bp-field-label">
-                    <span>Long Leg Venue</span>
-                    <span className="c-low" style={{ fontSize: 11 }}>Short leg auto-offset</span>
+                    <span>Long / Short Venues</span>
+                    <span className="c-low" style={{ fontSize: 11 }}>
+                      L {VENUE_LABELS[hedgeLongVenue].short} · S {VENUE_LABELS[hedgeShortVenue].short}
+                    </span>
                   </div>
-                  <div className="bp-side-switch">
-                    <button
-                      className={`bp-side-btn ${hedgeLongVenue === "phoenix" ? "active-buy" : ""}`}
-                      style={{ height: 32, fontSize: 12 }}
-                      onClick={() => setHedgeLongVenue("phoenix")}
-                    >
-                      Long Phoenix
-                    </button>
-                    <button
-                      className={`bp-side-btn ${hedgeLongVenue === "pacifica" ? "active-buy" : ""}`}
-                      style={{ height: 32, fontSize: 12 }}
-                      onClick={() => setHedgeLongVenue("pacifica")}
-                    >
-                      Long Pacifica
-                    </button>
+                  <div className="bp-venue-toggles">
+                    {ALL_VENUES.map((v) => (
+                      <button
+                        key={`l-${v}`}
+                        type="button"
+                        className={`bp-venue-chip ${hedgeLongVenue === v ? "active" : ""} ${v}`}
+                        onClick={() => {
+                          setHedgeLongVenue(v);
+                          if (hedgeShortVenue === v) {
+                            setHedgeShortVenue(v === "phoenix" ? "pacifica" : "phoenix");
+                          }
+                        }}
+                      >
+                        L {VENUE_LABELS[v].short}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="bp-venue-toggles" style={{ marginTop: 6 }}>
+                    {ALL_VENUES.map((v) => (
+                      <button
+                        key={`s-${v}`}
+                        type="button"
+                        disabled={v === hedgeLongVenue}
+                        className={`bp-venue-chip ${hedgeShortVenue === v ? "active" : ""} ${v}`}
+                        onClick={() => setHedgeShortVenue(v)}
+                      >
+                        S {VENUE_LABELS[v].short}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -1315,6 +1468,7 @@ export default function App() {
                       symbol,
                       size: parsedSize,
                       longVenue: hedgeLongVenue,
+                      shortVenue: hedgeShortVenue,
                     })
                   }
                 >
@@ -1383,12 +1537,127 @@ export default function App() {
                 />
               </div>
               <div className="c-low" style={{ fontSize: 11 }}>
-                Single USDC vault nets Phoenix L1 &amp; Pacifica positions on-chain — freeing up to 92.5% hedge collateral.
+                Single USDC vault nets Phoenix, Pacifica, Backpack &amp; Imperial positions on-chain — freeing up to 92.5% hedge collateral.
               </div>
             </div>
           </aside>
         </div>
       </div>
+
+      {/* 24-Token Searchable Market Selector Modal */}
+      {pickerOpen && (
+        <div className="bp-modal-backdrop" onClick={() => setPickerOpen(false)}>
+          <div className="bp-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="bp-modal-head">
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 15 }}>
+                  Solana Perp Markets ({tokens.length || ALL_MARKETS.length})
+                </div>
+                <div className="c-low" style={{ fontSize: 11.5 }}>
+                  Live liquidity aggregated across Phoenix, Pacifica, Backpack &amp; Imperial
+                </div>
+              </div>
+              <button className="bp-icon-btn" onClick={() => setPickerOpen(false)}>
+                ✕
+              </button>
+            </div>
+
+            <div className="bp-modal-controls">
+              <input
+                type="text"
+                autoFocus
+                placeholder="Search token (SOL, JUP, HYPE, TAO, PUMP…)"
+                value={tokenSearch}
+                onChange={(e) => setTokenSearch(e.target.value)}
+                className="bp-modal-search"
+              />
+              <div className="bp-seg-tabs">
+                {(["ALL", "L1", "DeFi", "AI", "Meme", "Perps"] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    className={`bp-seg-tab ${tokenCategory === cat ? "active" : ""}`}
+                    onClick={() => setTokenCategory(cat)}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="bp-modal-list">
+              <table className="bp-table mono">
+                <thead>
+                  <tr>
+                    <th>Token</th>
+                    <th>Category</th>
+                    <th>Unified Price</th>
+                    <th>Funding Arb</th>
+                    <th>Venues</th>
+                    <th>Max Lev</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredTokens.map((t) => {
+                    const liveMid = books[t.symbol]?.midPrice || t.midPrice;
+                    return (
+                      <tr
+                        key={t.symbol}
+                        className={`bp-token-row ${t.symbol === symbol ? "active" : ""}`}
+                        onClick={() => selectMarket(t.symbol)}
+                      >
+                        <td>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <img
+                              src={t.iconUrl}
+                              alt={t.symbol}
+                              className="bp-coin-img-sm"
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).style.display = "none";
+                              }}
+                            />
+                            <div>
+                              <div style={{ fontWeight: 700 }}>{t.symbol}-PERP</div>
+                              <div className="c-low" style={{ fontSize: 10.5, fontFamily: "Inter, sans-serif" }}>
+                                {t.name}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td>
+                          <span className="bp-lev-tag">{t.category}</span>
+                        </td>
+                        <td style={{ fontWeight: 600 }}>{fmtPrice(liveMid)}</td>
+                        <td className="c-green">
+                          {t.fundingSpreadAprPct > 0
+                            ? `${t.fundingSpreadAprPct.toFixed(1)}% APR`
+                            : "—"}
+                        </td>
+                        <td>
+                          <div style={{ display: "flex", gap: 3 }}>
+                            {ALL_VENUES.map((v) => {
+                              const live = books[t.symbol]?.venues?.[v]?.healthy ?? t.activeVenues.includes(v);
+                              return (
+                                <span
+                                  key={v}
+                                  className={`bp-venue-tag ${v}`}
+                                  style={{ opacity: live ? 1 : 0.28 }}
+                                >
+                                  {VENUE_LABELS[v].short[0]}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </td>
+                        <td>{t.maxLeverage}x</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Live Toast */}
       {toast && (

@@ -1094,6 +1094,190 @@ body {
   font-weight: 500;
 }
 
+/* 4-Venue Badges & Interactive Toggles */
+.bp-venue-tag.backpack {
+  background: rgba(227, 62, 63, 0.16);
+  color: #f87171;
+  border: 1px solid rgba(227, 62, 63, 0.35);
+}
+
+.bp-venue-tag.imperial {
+  background: rgba(59, 130, 246, 0.16);
+  color: #60a5fa;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+}
+
+.bp-venue-toggles {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.bp-venue-chip {
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-l2);
+  color: var(--text-low);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: "JetBrains Mono", monospace;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.bp-venue-chip:hover:not(:disabled) {
+  border-color: var(--border-focus);
+  color: var(--text-high);
+}
+
+.bp-venue-chip:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.bp-venue-chip.active.phoenix {
+  background: rgba(153, 69, 255, 0.18);
+  border-color: rgba(153, 69, 255, 0.5);
+  color: #c084fc;
+}
+
+.bp-venue-chip.active.pacifica {
+  background: rgba(20, 241, 149, 0.15);
+  border-color: rgba(20, 241, 149, 0.45);
+  color: #14f195;
+}
+
+.bp-venue-chip.active.backpack {
+  background: rgba(227, 62, 63, 0.16);
+  border-color: rgba(227, 62, 63, 0.48);
+  color: #f87171;
+}
+
+.bp-venue-chip.active.imperial {
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(59, 130, 246, 0.48);
+  color: #60a5fa;
+}
+
+.bp-mkt-more {
+  border: 1px dashed var(--border);
+  color: var(--accent-blue);
+}
+
+.bp-ticker-picker-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 4px 8px;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.bp-ticker-picker-btn:hover {
+  background: var(--bg-l2);
+  border-color: var(--border);
+}
+
+.bp-coin-img {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--bg-l3);
+}
+
+.bp-coin-img-sm {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--bg-l3);
+}
+
+/* 24-Token Searchable Market Selector Modal */
+.bp-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(6, 7, 11, 0.72);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  animation: fadeIn 140ms ease;
+}
+
+.bp-modal-card {
+  width: min(760px, 95vw);
+  max-height: 82vh;
+  background: var(--bg-l1);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.bp-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.bp-modal-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.bp-modal-search {
+  flex: 1;
+  min-width: 220px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-l3);
+  color: var(--text-high);
+  font-size: 13px;
+  outline: none;
+}
+
+.bp-modal-search:focus {
+  border-color: var(--border-focus);
+}
+
+.bp-modal-list {
+  overflow-y: auto;
+  flex: 1;
+}
+
+.bp-token-row {
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.bp-token-row:hover {
+  background: var(--bg-l2);
+}
+
+.bp-token-row.active {
+  background: rgba(76, 148, 255, 0.1);
+}
+
 @media (max-width: 1160px) {
   .bp-workspace {
     grid-template-columns: 1fr;
