@@ -878,8 +878,10 @@ const __serverDir = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIST_DIR = path.resolve(__serverDir, "../../../apps/web/dist");
 if (existsSync(path.join(WEB_DIST_DIR, "index.html"))) {
   app.use(express.static(WEB_DIST_DIR, { maxAge: "1h" }));
-  app.get("*", (req, res, next) => {
-    if (req.path.startsWith("/api/") || req.path.startsWith("/ws")) return next();
+  app.use((req, res, next) => {
+    if (req.method !== "GET" || req.path.startsWith("/api/") || req.path.startsWith("/ws")) {
+      return next();
+    }
     res.sendFile(path.join(WEB_DIST_DIR, "index.html"));
   });
 }
