@@ -1,10 +1,9 @@
-import fs from "node:fs";
-import path from "node:path";
 import {
   createDefaultCollateralBalances,
   type CollateralBalances,
 } from "./credit.js";
 import { createEmptyPositions } from "./margin.js";
+import { createLedgerBackendFromEnv, type LedgerBackend } from "./storage.js";
 import type { ExecutionReceipt, MarketSymbol } from "./types.js";
 
 export interface StoredUserLedger {
@@ -20,24 +19,26 @@ export interface StoredUserLedger {
   processedVaultTxs?: string[];
 }
 
-const STATE_FILE =
-  process.env.PRIME_STATE_FILE ??
-  path.resolve(process.cwd(), ".prime-state.json");
-
 export class AccountStore {
   private accounts = new Map<string, StoredUserLedger>();
+  private flushTimer: NodeJS.Timeout | null = null;
+  private flushing: Promise<void> | null = null;
+  readonly backend: LedgerBackend;
+  private readonly flushDelayMs: number;
 
-  constructor() {
-    this.loadFromDisk();
+  constructor(opts: { backend?: LedgerBackend; flushDelayMs?: number } = {}) {
+    this.backend = opts.backend ?? createLedgerBackendFromEnv();
+    this.flushDelayMs = opts.flushDelayMs ?? 250;
   }
 
-  private loadFromDisk() {
-    try {
-      if (!fs.existsSync(STATE_FILE)) return;
-      const raw = JSON.parse(fs.readFileSync(STATE_FILE, "utf8")) as Record<
-        string,
-        StoredUserLedger
-      >;
+  /** Loads all ledgers from the configured backend. Call once before serving traffic. */
+  async init(): Promise<void> {
+    const raw = await this.backend.loadAll();
+    this.hydrate(raw);
+  }
+
+  private hydrate(raw: Record<string, StoredUserLedger>) {
+    {
       for (const [owner, ledger] of Object.entries(raw)) {
         // Ensure all 24 markets and 4 venue leg fields exist even when migrating older state
         const empty = createEmptyPositions();
@@ -67,18 +68,38 @@ export class AccountStore {
           recentReceipts: (ledger.recentReceipts ?? []).slice(0, 20),
         });
       }
-    } catch {
-      // ignore corrupted state file and start fresh
     }
   }
 
+  /**
+   * Schedules a debounced write-behind of all ledgers to the backend. Callers mutate
+   * ledgers in place and then call save(), so bursts of updates coalesce into one write.
+   */
   save() {
-    try {
-      const obj = Object.fromEntries(this.accounts.entries());
-      fs.writeFileSync(STATE_FILE, JSON.stringify(obj, null, 2), "utf8");
-    } catch {
-      // non-fatal if disk write fails
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      void this.flush();
+    }, this.flushDelayMs);
+  }
+
+  /** Writes all ledgers now (serialized: one write in flight at a time). */
+  async flush(): Promise<void> {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
     }
+    while (this.flushing) await this.flushing;
+    const snapshot = JSON.parse(JSON.stringify(Array.from(this.accounts.values()))) as StoredUserLedger[];
+    this.flushing = this.backend
+      .saveAll(snapshot)
+      .catch((err) => {
+        console.warn(`[accountStore] ${this.backend.name} write failed:`, err instanceof Error ? err.message : err);
+      })
+      .finally(() => {
+        this.flushing = null;
+      });
+    await this.flushing;
   }
 
   getAllLedgers(): StoredUserLedger[] {

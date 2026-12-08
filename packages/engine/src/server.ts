@@ -1369,6 +1369,16 @@ function broadcastTick() {
 }
 
 async function start() {
+  await accountStore.init();
+  console.log(`[accountStore] ledger backend: ${accountStore.backend.name}`);
+  for (const sig of ["SIGINT", "SIGTERM"] as const) {
+    process.once(sig, () => {
+      accountStore
+        .flush()
+        .then(() => accountStore.backend.close?.())
+        .finally(() => process.exit(0));
+    });
+  }
   await solanaVault.bootstrap();
   const defaultLedger = accountStore.getOrCreate(solanaVault.status.keeperPubkey);
   if (solanaVault.status.ready) {
