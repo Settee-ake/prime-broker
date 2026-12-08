@@ -12,6 +12,7 @@ import {
   sendAndConfirmTransaction,
 } from "@solana/web3.js";
 import { decodeEd25519SecretKey, signPacificaRequest } from "./connectors.js";
+import { ONCHAIN_VENUE_CODE, decodeVaultConfig, type VaultConfig } from "./vaultConfig.js";
 
 export const PRIME_VAULT_PROGRAM_ID = new PublicKey(
   process.env.PRIME_VAULT_PROGRAM_ID ??
@@ -50,14 +51,11 @@ export const SYMBOL_TO_MARKET_ID: Record<string, number> = {
   XRP: 7,
 };
 
-function computeDiscriminant(name: string): Buffer {
+export function computeDiscriminant(name: string): Buffer {
   return crypto.createHash("sha256").update(name).digest().subarray(0, 8);
 }
 
-const IX_INIT_VAULT = computeDiscriminant("global:init_vault");
-const IX_DEPOSIT = computeDiscriminant("global:deposit");
-const IX_WITHDRAW = computeDiscriminant("global:withdraw");
-const IX_ATTEST_PACIFICA = computeDiscriminant("global:attest_pacifica_fill");
+const IX_ATTEST_VENUE = computeDiscriminant("global:attest_venue_fill");
 
 export interface OnChainTxReceipt {
   signature: string;
@@ -149,7 +147,7 @@ export class SolanaPrimeVaultClient {
   readonly phoenixAuthorityPda: PublicKey;
   private ready = false;
   private initError: string | null = null;
-  private localNonce = 0;
+  private config: VaultConfig | null = null;
 
   constructor() {
     this.connection = new Connection(SOLANA_RPC_URL, "confirmed");
@@ -169,6 +167,7 @@ export class SolanaPrimeVaultClient {
       marginPda: deriveMarginPda(this.keeper.publicKey)[0].toBase58(),
       cluster: SOLANA_CLUSTER,
       rpcUrl: SAFE_SOLANA_RPC_URL,
+      paused: this.config?.paused ?? false,
       pacificaLiveEnabled: Boolean(
         process.env.PACIFICA_AGENT_PRIVATE_KEY && process.env.PACIFICA_ACCOUNT
       ),
@@ -233,42 +232,14 @@ export class SolanaPrimeVaultClient {
         return;
       }
 
-      // Initialize vault PDA if not yet initialized
+      // The vault is initialized out of band by the program's upgrade authority
+      // (`pnpm --filter engine vault:admin init`), never by the keeper at boot.
       const vaultInfo = await this.connection.getAccountInfo(this.vaultPda);
       if (!vaultInfo || vaultInfo.data[0] !== 1) {
-        const data = Buffer.alloc(8 + 32 + 2 + 2 + 2);
-        IX_INIT_VAULT.copy(data, 0);
-        this.keeper.publicKey.toBuffer().copy(data, 8);
-        data.writeUInt16LE(1000, 40); // 10% IM
-        data.writeUInt16LE(500, 42); // 5% MM
-        data.writeUInt16LE(150, 44); // 1.5% hedge basis buffer
-
-        const ix = new TransactionInstruction({
-          programId: PRIME_VAULT_PROGRAM_ID,
-          keys: [
-            { pubkey: this.keeper.publicKey, isSigner: true, isWritable: true },
-            { pubkey: this.vaultPda, isSigner: false, isWritable: true },
-            {
-              pubkey: SystemProgram.programId,
-              isSigner: false,
-              isWritable: false,
-            },
-          ],
-          data,
-        });
-        await sendAndConfirmTransaction(
-          this.connection,
-          new Transaction().add(ix),
-          [this.keeper],
-          { commitment: "confirmed" }
-        );
+        this.initError = `Vault config ${this.vaultPda.toBase58()} not initialized; run vault:admin init`;
+        return;
       }
-
-      // Sync nonce from existing margin PDA if present
-      const snapshot = await this.readMarginAccount(this.keeper.publicKey);
-      if (snapshot?.initialized) {
-        this.localNonce = snapshot.pacificaAttestationNonce;
-      }
+      this.config = decodeVaultConfig(vaultInfo.data);
 
       this.ready = true;
       this.initError = null;
@@ -278,136 +249,72 @@ export class SolanaPrimeVaultClient {
     }
   }
 
-  buildDepositInstruction(
-    owner: PublicKey,
-    amountUsdc: number
-  ): TransactionInstruction {
-    const [marginPda] = deriveMarginPda(owner);
-    const data = Buffer.alloc(16);
-    IX_DEPOSIT.copy(data, 0);
-    data.writeBigUInt64LE(BigInt(Math.round(amountUsdc * 1_000_000)), 8);
-
-    return new TransactionInstruction({
-      programId: PRIME_VAULT_PROGRAM_ID,
-      keys: [
-        { pubkey: owner, isSigner: true, isWritable: true },
-        { pubkey: this.vaultPda, isSigner: false, isWritable: true },
-        { pubkey: marginPda, isSigner: false, isWritable: true },
-        { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-      ],
-      data,
-    });
-  }
-
-  buildWithdrawInstruction(
-    owner: PublicKey,
-    amountUsdc: number
-  ): TransactionInstruction {
-    const [marginPda] = deriveMarginPda(owner);
-    const data = Buffer.alloc(16);
-    IX_WITHDRAW.copy(data, 0);
-    data.writeBigUInt64LE(BigInt(Math.round(amountUsdc * 1_000_000)), 8);
-
-    return new TransactionInstruction({
-      programId: PRIME_VAULT_PROGRAM_ID,
-      keys: [
-        { pubkey: owner, isSigner: true, isWritable: true },
-        { pubkey: this.vaultPda, isSigner: false, isWritable: true },
-        { pubkey: marginPda, isSigner: false, isWritable: true },
-      ],
-      data,
-    });
-  }
-
-  async submitDeposit(amountUsdc: number): Promise<OnChainTxReceipt | null> {
-    if (!this.ready) return null;
-    const [marginPda] = deriveMarginPda(this.keeper.publicKey);
-    const ix = this.buildDepositInstruction(this.keeper.publicKey, amountUsdc);
-    const signature = await sendAndConfirmTransaction(
-      this.connection,
-      new Transaction().add(ix),
-      [this.keeper],
-      { commitment: "confirmed" }
-    );
-    const slot = await this.connection.getSlot("confirmed");
-    return {
-      signature,
-      slot,
-      explorerUrl: explorerTxUrl(signature),
-      programId: PRIME_VAULT_PROGRAM_ID.toBase58(),
-      pda: marginPda.toBase58(),
-      cluster: SOLANA_CLUSTER,
-    };
-  }
-
-  async submitWithdraw(amountUsdc: number): Promise<OnChainTxReceipt | null> {
-    if (!this.ready) return null;
-    const [marginPda] = deriveMarginPda(this.keeper.publicKey);
-    const ix = this.buildWithdrawInstruction(this.keeper.publicKey, amountUsdc);
-    const signature = await sendAndConfirmTransaction(
-      this.connection,
-      new Transaction().add(ix),
-      [this.keeper],
-      { commitment: "confirmed" }
-    );
-    const slot = await this.connection.getSlot("confirmed");
-    return {
-      signature,
-      slot,
-      explorerUrl: explorerTxUrl(signature),
-      programId: PRIME_VAULT_PROGRAM_ID.toBase58(),
-      pda: marginPda.toBase58(),
-      cluster: SOLANA_CLUSTER,
-    };
-  }
-
-  async submitAttestPacificaFill(params: {
-    symbol: string;
-    baseDelta: number;
-    fillPrice: number;
-    realizedPnlDelta?: number;
-  }): Promise<OnChainTxReceipt | null> {
-    if (!this.ready) return null;
-    const [marginPda] = deriveMarginPda(this.keeper.publicKey);
-
-    // Ensure margin PDA exists on-chain before attesting
-    const existing = await this.readMarginAccount(this.keeper.publicKey);
-    if (!existing?.initialized) {
-      await this.submitDeposit(25_000);
+  /** Latest decoded vault config (admin, guardian, timelock, pause, pending change). */
+  async readVaultConfig(): Promise<VaultConfig | null> {
+    try {
+      const info = await this.connection.getAccountInfo(this.vaultPda, "confirmed");
+      if (!info || info.data[0] !== 1) return null;
+      this.config = decodeVaultConfig(info.data);
+      return this.config;
+    } catch {
+      return this.config;
     }
+  }
 
-    this.localNonce += 1;
-    const marketId = SYMBOL_TO_MARKET_ID[params.symbol.toUpperCase()] ?? 0;
+  /**
+   * Records live venue fills on the owner's own margin PDA (one `attest_venue_fill` per
+   * leg), so on-chain withdrawals are margin-checked against the positions the owner
+   * really holds. `collateralDeltaUsd` is realized PnL minus fees for that leg.
+   * Skips owners without an on-chain margin account and venues without an on-chain code.
+   */
+  async attestVenueFills(
+    owner: string,
+    symbol: string,
+    fills: Array<{ venue: string; baseDelta: number; fillPrice: number; collateralDeltaUsd: number }>
+  ): Promise<OnChainTxReceipt | null> {
+    if (!this.ready) return null;
+    let ownerKey: PublicKey;
+    try {
+      ownerKey = new PublicKey(owner);
+    } catch {
+      return null;
+    }
+    const account = await this.readMarginAccount(ownerKey);
+    if (!account?.initialized) return null;
+    const [marginPda] = deriveMarginPda(ownerKey);
+    const marketId = SYMBOL_TO_MARKET_ID[symbol.toUpperCase()] ?? 0;
+    let nonce = account.pacificaAttestationNonce;
 
-    // Layout: 8 (disc) + 2 (u16 market_id) + 8 (i64 base_delta_e6) + 8 (u64 fill_price_e6)
-    //       + 8 (i64 realized_pnl_delta_e6) + 8 (u64 nonce) = 42 bytes
-    const data = Buffer.alloc(42);
-    IX_ATTEST_PACIFICA.copy(data, 0);
-    data.writeUInt16LE(marketId, 8);
-    data.writeBigInt64LE(BigInt(Math.round(params.baseDelta * 1_000_000)), 10);
-    data.writeBigUInt64LE(BigInt(Math.round(params.fillPrice * 1_000_000)), 18);
-    data.writeBigInt64LE(
-      BigInt(Math.round((params.realizedPnlDelta ?? 0) * 1_000_000)),
-      26
-    );
-    data.writeBigUInt64LE(BigInt(this.localNonce), 34);
-
-    const ix = new TransactionInstruction({
-      programId: PRIME_VAULT_PROGRAM_ID,
-      keys: [
-        { pubkey: this.keeper.publicKey, isSigner: true, isWritable: false },
-        { pubkey: this.vaultPda, isSigner: false, isWritable: false },
-        { pubkey: marginPda, isSigner: false, isWritable: true },
-      ],
-      data,
+    const tx = new Transaction();
+    for (const f of fills) {
+      const code = ONCHAIN_VENUE_CODE[f.venue];
+      if (code === undefined || Math.abs(f.baseDelta) < 1e-9) continue;
+      nonce += 1;
+      // disc(8) + market_id u16 + venue_code u8 + base_delta i64 + fill_price u64 + pnl i64 + nonce u64
+      const data = Buffer.alloc(8 + 2 + 1 + 8 + 8 + 8 + 8);
+      IX_ATTEST_VENUE.copy(data, 0);
+      data.writeUInt16LE(marketId, 8);
+      data.writeUInt8(code, 10);
+      data.writeBigInt64LE(BigInt(Math.round(f.baseDelta * 1_000_000)), 11);
+      data.writeBigUInt64LE(BigInt(Math.round(f.fillPrice * 1_000_000)), 19);
+      data.writeBigInt64LE(BigInt(Math.round(f.collateralDeltaUsd * 1_000_000)), 27);
+      data.writeBigUInt64LE(BigInt(nonce), 35);
+      tx.add(
+        new TransactionInstruction({
+          programId: PRIME_VAULT_PROGRAM_ID,
+          keys: [
+            { pubkey: this.keeper.publicKey, isSigner: true, isWritable: false },
+            { pubkey: this.vaultPda, isSigner: false, isWritable: false },
+            { pubkey: marginPda, isSigner: false, isWritable: true },
+          ],
+          data,
+        })
+      );
+    }
+    if (tx.instructions.length === 0) return null;
+    const signature = await sendAndConfirmTransaction(this.connection, tx, [this.keeper], {
+      commitment: "confirmed",
     });
-
-    const signature = await sendAndConfirmTransaction(
-      this.connection,
-      new Transaction().add(ix),
-      [this.keeper],
-      { commitment: "confirmed" }
-    );
     const slot = await this.connection.getSlot("confirmed");
     return {
       signature,
@@ -416,27 +323,6 @@ export class SolanaPrimeVaultClient {
       programId: PRIME_VAULT_PROGRAM_ID.toBase58(),
       pda: marginPda.toBase58(),
       cluster: SOLANA_CLUSTER,
-    };
-  }
-
-  async buildUnsignedDepositTransaction(
-    ownerBase58: string,
-    amountUsdc: number
-  ): Promise<{ transactionBase64: string; marginPda: string; blockhash: string }> {
-    const owner = new PublicKey(ownerBase58);
-    const [marginPda] = deriveMarginPda(owner);
-    const ix = this.buildDepositInstruction(owner, amountUsdc);
-    const { blockhash } = await this.connection.getLatestBlockhash("confirmed");
-    const tx = new Transaction({
-      recentBlockhash: blockhash,
-      feePayer: owner,
-    }).add(ix);
-    return {
-      transactionBase64: tx
-        .serialize({ requireAllSignatures: false, verifySignatures: false })
-        .toString("base64"),
-      marginPda: marginPda.toBase58(),
-      blockhash,
     };
   }
 

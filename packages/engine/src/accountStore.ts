@@ -6,6 +6,11 @@ import { createEmptyPositions } from "./margin.js";
 import { createLedgerBackendFromEnv, type LedgerBackend } from "./storage.js";
 import type { ExecutionReceipt, MarketSymbol } from "./types.js";
 
+/** Paper accounts start with $10k demo USDC; live accounts start empty. */
+export function startingCollateralUsd(): number {
+  return process.env.PRIME_EXECUTION_MODE === "live" ? 0 : 10_000;
+}
+
 export interface StoredUserLedger {
   owner: string;
   collateralUsd: number;
@@ -106,7 +111,7 @@ export class AccountStore {
     return Array.from(this.accounts.values());
   }
 
-  getOrCreate(owner: string, initialCollateralUsd = 10_000): StoredUserLedger {
+  getOrCreate(owner: string, initialCollateralUsd = startingCollateralUsd()): StoredUserLedger {
     const key = owner.trim();
     let ledger = this.accounts.get(key);
     if (!ledger) {
@@ -126,7 +131,7 @@ export class AccountStore {
     return ledger;
   }
 
-  reset(owner: string, initialCollateralUsd = 10_000): StoredUserLedger {
+  reset(owner: string, initialCollateralUsd = startingCollateralUsd()): StoredUserLedger {
     const key = owner.trim();
     const fresh: StoredUserLedger = {
       owner: key,
