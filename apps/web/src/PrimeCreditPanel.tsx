@@ -203,7 +203,7 @@ export function PrimeCreditPanel(props: {
           <div>
             <div style={{ fontWeight: 700, fontSize: 12.5 }}>Multi-Collateral Prime Vault (LTV-Weighted Margin)</div>
             <div className="c-low" style={{ fontSize: 11 }}>
-              Post yield-bearing JitoSOL, SOL, BTC, ETH, or USDC once — backs all 4 perp venues simultaneously
+              Post yield-bearing JitoSOL, SOL, BTC, ETH, or USDC once — backs all 8 perp venues at once
             </div>
           </div>
         </div>

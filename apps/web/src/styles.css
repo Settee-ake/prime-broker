@@ -1862,3 +1862,11 @@ body {
   background: var(--accent-purple-soft);
   border-bottom: 1px solid var(--border-subtle);
 }
+
+.bp-venue-logo-sm {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  object-fit: contain;
+  background: var(--bg-l3);
+}
