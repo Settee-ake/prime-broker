@@ -1,0 +1,9 @@
+**/node_modules
+**/dist
+programs/prime-vault/target
+.git
+.env
+.env.*
+!.env.example
+**/.prime-state.json
+*.log

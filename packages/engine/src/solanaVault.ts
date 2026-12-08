@@ -92,6 +92,15 @@ export interface PacificaLiveOrderResult {
 }
 
 function loadOrCreateKeeperKeypair(): Keypair {
+  // Hosted deployments (Render/Fly/Railway) inject the keeper key as a secret env var:
+  // either a Solana CLI JSON byte array or a base58 secret key.
+  const inline = process.env.SOLANA_KEEPER_SECRET_KEY?.trim();
+  if (inline) {
+    const bytes = inline.startsWith("[")
+      ? Uint8Array.from(JSON.parse(inline) as number[])
+      : decodeEd25519SecretKey(inline);
+    return Keypair.fromSecretKey(bytes);
+  }
   const keypairPath =
     process.env.SOLANA_KEYPAIR_PATH ??
     path.join(os.homedir(), ".config", "solana", "devnet-deployer.json");
