@@ -14,6 +14,10 @@ env:
   DEVNET_ADMIN: Hjcw2fV46LvcFbQdVKEWKMwUWENSNdyENmYavxtJD9Rk
   DEVNET_KEEPER: 2VPZgdhC52Ygvn2EkZazsASvZwpzo1p2fjhwjjDGtRXo
 
+permissions:
+  contents: read
+  statuses: write
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -50,16 +54,25 @@ jobs:
           cargo build-sbf --manifest-path programs/prime-vault/Cargo.toml --features devnet
           ls -l programs/prime-vault/target/deploy/prime_vault.so
       - name: Fund deployer from the devnet faucet
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           echo "Deployer: $DEPLOYER"
-          for i in $(seq 1 40); do
+          # Publish the address as a commit status so it can be funded by hand if the faucet is rate-limited.
+          gh api -X POST "repos/${{ github.repository }}/statuses/${{ github.sha }}" \
+            -f state=pending -f context=devnet-deployer -f description="Send 2 devnet SOL to $DEPLOYER" --silent || true
+          for i in $(seq 1 60); do
             BAL=$(solana balance "$DEPLOYER" --url "$DEVNET_RPC" | cut -d' ' -f1)
             echo "balance: $BAL SOL"
-            if awk "BEGIN{exit !($BAL >= 1.6)}"; then exit 0; fi
+            if awk "BEGIN{exit !($BAL >= 1.6)}"; then
+              gh api -X POST "repos/${{ github.repository }}/statuses/${{ github.sha }}" \
+                -f state=success -f context=devnet-deployer -f description="Funded $DEPLOYER" --silent || true
+              exit 0
+            fi
             solana airdrop 1 "$DEPLOYER" --url "$DEVNET_RPC" || true
-            sleep 15
+            sleep 20
           done
-          echo "Could not fund $DEPLOYER. Send it 2 devnet SOL (faucet.solana.com) and re-run." >&2
+          echo "Could not fund $DEPLOYER." >&2
           exit 1
       - name: Deploy
         run: |
