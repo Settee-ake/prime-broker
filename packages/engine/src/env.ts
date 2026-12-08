@@ -25,3 +25,12 @@ if (existsSync(ROOT_ENV_PATH)) {
     }
   }
 }
+
+if (
+  process.env.HELIUS_API_KEY &&
+  (!process.env.SOLANA_RPC_URL || process.env.SOLANA_RPC_URL.includes("YOUR_HELIUS_API_KEY"))
+) {
+  process.env.SOLANA_RPC_URL = `https://mainnet.helius-rpc.com/?api-key=${process.env.HELIUS_API_KEY}`;
+} else if (process.env.SOLANA_RPC_URL?.includes("YOUR_HELIUS_API_KEY")) {
+  delete process.env.SOLANA_RPC_URL;
+}
