@@ -1,8 +1,69 @@
-# Pennysia Prime: Solana perps prime broker
+# Pennysia Prime
 
-A consumer-ready **Hybrid Prime Broker** on Solana unifying live perpetual orderbook liquidity across **Phoenix Perps (Solana L1 Pinocchio CPI)** and **Pacifica (Ed25519 Agent-Key Omnibus)** under a single unified USDC margin vault.
+**The prime broker for Solana perps.** Deposit USDC once, trade on 8 Solana perp venues at the best price, and margin all your positions together. Pennysia Prime is a product of [Pennysia](https://pennysia.com).
 
-## Live on Solana devnet
+- **Live app:** https://solana-prime-broker.onrender.com
+- **On-chain vault (devnet):** [`BW3FkViJM2rifBsvqREhL9XwHBti2fqaR6BxcLKtJUWQ`](https://explorer.solana.com/address/BW3FkViJM2rifBsvqREhL9XwHBti2fqaR6BxcLKtJUWQ?cluster=devnet)
+- **Built for:** Solana Perps & Prediction Markets hackathon (main track), December 2026
+
+## The problem
+
+Perp liquidity on Solana is split across many venues. A trader who wants the best price has to fund each venue separately, watch several order books, and post full margin on every venue, even when a long on one venue and a short on another cancel out. A hedge that is flat overall can still be liquidated one leg at a time.
+
+## What Pennysia Prime does
+
+| | |
+| --- | --- |
+| **One vault** | USDC goes into one on-chain vault program (`prime-vault`), one margin account per wallet. |
+| **Best price across 8 venues** | A fee-aware smart order router splits each order across Phoenix, Pacifica, Backpack, Imperial, Bullet, Velocity, Jupiter Perps and GMTrade. Every order shows what it **saved in bps against the best single venue**. |
+| **Cross-venue margin** | Margin is net-delta across venues: a hedged long/short pair needs a 1.5% basis buffer instead of full margin on both legs. |
+| **Leg-risk protection** | If one leg of a multi-venue order fails, the filled legs are unwound automatically. |
+| **Custody map and caps** | The Risk tab shows where funds sit, who controls them, and exposure against a cap per venue. |
+| **Governed vault** | Multisig admin, timelocked config changes, guardian pause, a cap on what a keeper can attest per fill. |
+| **Proof of solvency** | Merkle proof of liabilities against vault balances. |
+| **Easy sign-up** | Privy email/Google login with an embedded Solana wallet, or Phantom, Solflare, Backpack and Jupiter wallets. |
+
+## Try it
+
+1. Open https://solana-prime-broker.onrender.com (the free host may take ~30 s to wake up).
+2. Pick a market with the token search (24 markets) and watch the consolidated book and chart, live from the venues.
+3. Enter a size and see the route split, fees and **saved vs best single venue**, then place the order (paper fills at live prices).
+4. Click **Prime Demo** to run a multi-venue order, a delta-neutral hedge and a leg-failure unwind in one go.
+5. Open **Risk** for the stress test and custody map, and **Vault** for the on-chain program, PDAs, governance and proof of reserves.
+
+## Why Solana
+
+Venues settle on Solana, so one vault program can hold collateral and record fills from every venue in the same place, cheaply and in real time. The vault's margin account per wallet is a PDA anyone can audit, and low fees make a per-fill on-chain attestation practical.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  U[Trader: Privy or Solana wallet] -->|deposit / withdraw USDC, signed in browser| V[(prime-vault program<br/>Pinocchio, on Solana)]
+  U -->|orders| E[Engine<br/>router, margin, risk]
+  E -->|live books, funding, candles| X[8 perp venues<br/>Phoenix, Pacifica, Backpack, Imperial,<br/>Bullet, Velocity, Jupiter, GMTrade]
+  E -->|live mode: venue orders| X
+  E -->|keeper: attest fills per user| V
+  G[Squads multisig admin<br/>guardian pause] -->|timelocked config| V
+  W[Web terminal<br/>React + Vite] --- E
+```
+
+- **`programs/prime-vault`** (Rust, Pinocchio): vault config and per-user margin PDAs, USDC deposit/withdraw by SPL transfer, keeper-attested venue fills with replay protection and a per-fill cap, net-delta margin and liquidation, propose/apply/cancel config with timelock, guardian pause. 15 unit tests.
+- **`packages/engine`** (TypeScript): venue feeds, consolidated order book, fee-aware router and savings receipt, cross-venue margin and risk, custody caps, execution (paper, or live on Pacifica and Backpack), on-chain attestation, Privy auth, Postgres/Redis storage, proof of solvency, vault admin CLI. 58 tests.
+- **`apps/web`** (React): trading terminal with Trade, Credit, Earn, Risk and Vault views.
+
+## What is live and what is simulated
+
+| Live today | Simulated in the demo |
+| --- | --- |
+| Prices, order books, funding and candles from all 8 venues | Order fills (paper mode, at live venue prices). Live orders need venue API keys and `PRIME_EXECUTION_MODE=live`. |
+| Router, route split and savings vs best single venue | Account balances start with a $10,000 paper balance. In live mode accounts start at $0 and only on-chain deposits count. |
+| `prime-vault` program deployed and initialized on devnet | Prime Credit APYs and lending pool size are model values (no lending pool yet). |
+| Privy sign-up and wallet-signed vault deposit/withdraw transactions | Stress test and "Simulate leg fault" are what-if tools by design. |
+
+Going live on mainnet is a checklist, not a rewrite: see [docs/MAINNET_LAUNCH.md](docs/MAINNET_LAUNCH.md).
+
+## Devnet deployment
 
 | | |
 | --- | --- |
@@ -13,66 +74,28 @@ A consumer-ready **Hybrid Prime Broker** on Solana unifying live perpetual order
 | Keeper | `2VPZgdhC52Ygvn2EkZazsASvZwpzo1p2fjhwjjDGtRXo` |
 | Collateral mint (devnet USDC) | `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU` |
 
-Built and deployed from CI by [`.github/workflows/deploy-devnet.yml`](.github/workflows/deploy-devnet.yml) (devnet build: 60s timelock, devnet USDC). Mainnet launch steps: [docs/MAINNET_LAUNCH.md](docs/MAINNET_LAUNCH.md).
+Built and deployed from CI by [`.github/workflows/deploy-devnet.yml`](.github/workflows/deploy-devnet.yml) (devnet build: 60 s timelock, devnet USDC).
 
-## Why Solana Prime Broker Wins
-
-| Problem Today | Solana Prime Broker Solution |
-| --- | --- |
-| Fragmented perp liquidity across Solana CLOBs | **Unified L2 Orderbook + Fee-Aware Smart Order Router (SOR)** across Phoenix Perps (3.5 bps) and Pacifica (4.0 bps) over 8 live markets (`SOL`, `BTC`, `ETH`, `HYPE`, `SUI`, `AAVE`, `DOGE`, `XRP`) |
-| Isolated venue margin traps 20% collateral on hedges | **On-Chain Net-Delta Margin Vault (`prime-vault`)** cuts delta-neutral hedge margin by **92.5%** (10% × 2 isolated vs. 1.5% cross-venue basis buffer) — boosting funding arb ROE by **13.3×** |
-| Asymmetric liquidation during sharp moves | **Interactive Liquidation Stress-Test Lab** demonstrates how isolated venues liquidate the losing leg on a ±25% move while the Prime Vault stays 100% protected |
-| Complex institutional onboarding | **Consumer-First UX** with **Privy.io** (email, Google, Solana embedded wallet, Phantom/Solflare), live candlestick charts, 1-click Funding Yield deployment, and verifiable Solana Explorer tx links |
-
-## Architecture (Option B1: Hybrid Prime Vault)
-
-- **`programs/prime-vault` (Solana Pinocchio Program — 133 KB SBFv3 binary)**
-  - `init_vault` — creates global `PrimeVaultConfig` PDA (`[b"prime_vault"]`) and derives the Phoenix PDA trader authority (`[b"phoenix_authority"]`).
-  - `deposit` / `withdraw` — creates user `UserMarginAccount` PDA (`[b"margin", owner]`) via System Program CPI, supports real **Mainnet SPL Token USDC (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`)** CPI transfers, and enforces cross-venue net-delta margin on withdrawal.
-  - `execute_phoenix_order` — executes direct `phoenix-rise` v0.17.0 CPI (`PlaceMarketOrder::invoke_signed`) signed by the vault PDA and reads live on-chain margin via `hawkeye::ViewMargin`.
-  - `attest_pacifica_fill` — keeper-signed attestation with monotonic nonce replay protection for Pacifica omnibus fills.
-- **`packages/engine` (Unified Liquidity, Funding Arb, & On-Chain Solana Client)**
-  - Streams live Phoenix + Pacifica L2 books, live 1m/5m/15m/1h klines, and live cross-venue funding rates (`GET /api/funding`).
-  - Submits real confirmed Solana transactions to `prime_vault.so` via `@solana/web3.js` and decodes live on-chain PDA state (`GET /api/chain`).
-  - Includes Pacifica Ed25519 Agent-Key signing (`POST /orders/create_market`) and Phoenix PDA onboarding request builders.
-- **`apps/web` (Consumer Prime Broker Terminal)**
-  - **Privy.io** auth (`@privy-io/react-auth` with Solana embedded wallets + Phantom/Solflare + instant guest mode).
-  - Live consolidated L2 book, interactive price chart, **Trade (SOR)**, **Earn Yield (Funding Arb Scanner)**, **Delta Hedge**, **Stress Test (Liquidation Lab)**, 1-click **Close**, and real Solana Explorer tx receipts.
-
-## Quick Start (Local Validator + Live Mainnet Venue Feeds)
+## Run it locally
 
 ```bash
-# 1. Build the Solana SBFv3 program & start local validator with prime_vault.so
-cargo build-sbf --manifest-path programs/prime-vault/Cargo.toml
-solana-test-validator --reset --bpf-program 4Xq62F6CTHKGELMntrtNB6wmRVzqVorWb5k1gdRyMr7h programs/prime-vault/target/deploy/prime_vault.so --quiet &
-
-# 2. Install & run the engine + consumer web terminal
 pnpm install
 pnpm dev:engine   # http://localhost:8787
 pnpm dev:web      # http://localhost:5173
 ```
 
-## Mainnet Launch Kit (When Ready to Go Live)
+Point the engine at the devnet vault with `SOLANA_RPC_URL=https://api.devnet.solana.com`, `PRIME_VAULT_PROGRAM_ID=BW3FkViJM2rifBsvqREhL9XwHBti2fqaR6BxcLKtJUWQ` and `PRIME_USDC_MINT=4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`. Hosting: [DEPLOY.md](DEPLOY.md). Privy setup: [docs/PRIVY.md](docs/PRIVY.md). Venue research: [docs/VENUES.md](docs/VENUES.md).
 
-Copy `.env.example` to `.env` and fill in your Mainnet credentials:
-
-1. **Solana Mainnet Deploy (~1.1 SOL rent):**
-   ```bash
-   SOLANA_MAINNET_RPC_URL="https://mainnet.helius-rpc.com/?api-key=YOUR_KEY" \
-   DEPLOYER_KEYPAIR=~/.config/solana/id.json \
-   ./scripts/deploy-mainnet.sh
-   ```
-2. **Privy.io Consumer Accounts:** Set `VITE_PRIVY_APP_ID` in `apps/web/.env` (from [dashboard.privy.io](https://dashboard.privy.io) with Solana embedded wallets enabled).
-3. **Pacifica Live Execution:** Set `PACIFICA_ACCOUNT`, `PACIFICA_AGENT_WALLET`, and `PACIFICA_AGENT_PRIVATE_KEY` in `.env` (defaults to `https://api.pacifica.fi/api/v1`).
-
-## Deploying
-
-See [`DEPLOY.md`](DEPLOY.md) for Render / Fly.io / Docker, and [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) for the 2-minute demo.
-
-## Verification & Tests
+## Tests
 
 ```bash
-pnpm test:program   # 4/4 Rust unit tests (net-delta margin, liquidation, SPL transfer encoding)
-pnpm test:engine    # 23 TypeScript tests (SOR, margin, credit, execution, auth, vault tx, solvency, storage)
-pnpm build          # Full monorepo TypeScript + Vite production build
+pnpm test:program   # 15 Rust tests (margin, liquidation, governance, SPL transfer encoding)
+pnpm test:engine    # 58 TypeScript tests (router, margin, custody, credit, execution, auth, vault tx, solvency)
+pnpm build          # TypeScript + Vite production build
 ```
+
+CI runs all of these plus a reproducible `cargo build-sbf` on every push.
+
+## Credits
+
+Market data and execution from [Phoenix](https://phoenix.trade), [Pacifica](https://pacifica.fi), [Backpack](https://backpack.exchange), Imperial, Bullet, Velocity, [Jupiter Perps](https://jup.ag/perps) and GMTrade. Sign-up and wallets by [Privy](https://privy.io). Solana RPC by [Helius](https://helius.dev). Multisig admin designed for [Squads](https://squads.so).
