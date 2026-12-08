@@ -22,6 +22,12 @@ export interface StoredUserLedger {
   recentReceipts: ExecutionReceipt[];
   /** Signatures of wallet-signed vault txs already applied to this ledger (dedupe). */
   processedVaultTxs?: string[];
+  /** Privy user (DID) that owns this wallet, set the first time they act on it. */
+  privyUserId?: string;
+  /** Whether `owner` is the user's Privy embedded wallet or an external wallet. */
+  walletKind?: "embedded" | "external";
+  /** Unix ms when the wallet was first bound to the Privy user. */
+  linkedAt?: number;
 }
 
 export class AccountStore {
@@ -131,8 +137,33 @@ export class AccountStore {
     return ledger;
   }
 
+  /**
+   * Maps a Privy user to the engine account of one of their Solana wallets. Each wallet
+   * is its own engine account (and on-chain margin PDA); a user with an embedded and an
+   * external wallet has two accounts. Returns true when the mapping changed.
+   */
+  linkPrivyWallet(owner: string, privyUserId: string, walletKind: "embedded" | "external"): boolean {
+    const ledger = this.getOrCreate(owner);
+    if (ledger.privyUserId === privyUserId && ledger.walletKind === walletKind) return false;
+    ledger.privyUserId = privyUserId;
+    ledger.walletKind = walletKind;
+    ledger.linkedAt = ledger.linkedAt ?? Date.now();
+    this.save();
+    return true;
+  }
+
+  /** Engine accounts already mapped to a Privy user. */
+  accountsForPrivyUser(privyUserId: string): StoredUserLedger[] {
+    return this.getAllLedgers().filter((l) => l.privyUserId === privyUserId);
+  }
+
+  has(owner: string): boolean {
+    return this.accounts.has(owner.trim());
+  }
+
   reset(owner: string, initialCollateralUsd = startingCollateralUsd()): StoredUserLedger {
     const key = owner.trim();
+    const prev = this.accounts.get(key);
     const fresh: StoredUserLedger = {
       owner: key,
       collateralUsd: initialCollateralUsd,
@@ -142,6 +173,9 @@ export class AccountStore {
       pacificaNonce: 0,
       positions: createEmptyPositions(),
       recentReceipts: [],
+      privyUserId: prev?.privyUserId,
+      walletKind: prev?.walletKind,
+      linkedAt: prev?.linkedAt,
     };
     this.accounts.set(key, fresh);
     this.save();
