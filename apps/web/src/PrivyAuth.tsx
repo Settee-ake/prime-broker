@@ -463,6 +463,8 @@ function privyConfig(): PrivyClientConfig {
     appearance: {
       theme: "dark",
       accentColor: "#9945FF",
+      logo: `${window.location.origin}/brand/pennysia-logo-dark-mode.svg`,
+      landingHeader: "Sign in to Pennysia Prime",
       walletChainType: "solana-only",
       showWalletLoginFirst: false,
       walletList: ["detected_solana_wallets", "phantom", "solflare", "backpack", "jupiter", "wallet_connect_qr_solana"],
