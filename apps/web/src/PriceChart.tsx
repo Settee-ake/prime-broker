@@ -1,329 +1,199 @@
-import { useState } from "react";
-import type { CandlePoint, MarketSymbol } from "./types";
+import { useEffect, useRef, useState } from "react";
+import {
+  AreaSeries,
+  CandlestickSeries,
+  ColorType,
+  CrosshairMode,
+  HistogramSeries,
+  LineStyle,
+  createChart,
+  type IChartApi,
+  type ISeriesApi,
+  type UTCTimestamp,
+} from "lightweight-charts";
+import { VENUE_LABELS, type CandlePoint, type MarketSymbol, type VenueId } from "./types";
+
+type Interval = "1m" | "5m" | "15m" | "1h";
 
 interface Props {
   symbol: MarketSymbol;
   candles: CandlePoint[];
-  interval: "1m" | "5m" | "15m" | "1h";
-  onIntervalChange: (iv: "1m" | "5m" | "15m" | "1h") => void;
+  sources?: VenueId[];
+  interval: Interval;
+  onIntervalChange: (iv: Interval) => void;
   liveMid?: number;
+  theme: "dark" | "light";
 }
 
-const INTERVALS: Array<"1m" | "5m" | "15m" | "1h"> = ["1m", "5m", "15m", "1h"];
+const INTERVALS: Interval[] = ["1m", "5m", "15m", "1h"];
+const INTERVAL_MS: Record<Interval, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000 };
 
-function fmtPx(p: number) {
-  if (!Number.isFinite(p) || p === 0) return "—";
+function fmtPx(p: number | undefined) {
+  if (!p || !Number.isFinite(p)) return "—";
   if (p >= 1000) return p.toLocaleString(undefined, { maximumFractionDigits: 1 });
   if (p >= 10) return p.toFixed(2);
   return p.toFixed(4);
 }
 
-export function PriceChart({
-  symbol,
-  candles,
-  interval,
-  onIntervalChange,
-  liveMid,
-}: Props) {
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+function cssVar(name: string, fallback: string) {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return v || fallback;
+}
+
+const toSec = (ms: number) => Math.floor(ms / 1000) as UTCTimestamp;
+
+export function PriceChart({ symbol, candles, sources, interval, onIntervalChange, liveMid, theme }: Props) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const areaRef = useRef<ISeriesApi<"Area"> | null>(null);
+  const volRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const lastRef = useRef<CandlePoint | null>(null);
+  const fittedKey = useRef<string>("");
   const [mode, setMode] = useState<"candles" | "area">("candles");
+  const [hover, setHover] = useState<CandlePoint | null>(null);
+  const [lastBar, setLastBar] = useState<CandlePoint | null>(null);
 
-  const width = 680;
-  const height = 290;
-  const padTop = 14;
-  const padRight = 64;
-  const padBottom = 46; // space for volume bars + axis
-  const padLeft = 8;
-  const chartW = width - padLeft - padRight;
-  const chartH = height - padTop - padBottom;
+  // Create the chart once.
+  useEffect(() => {
+    if (!hostRef.current) return;
+    const chart = createChart(hostRef.current, {
+      autoSize: true,
+      layout: { background: { type: ColorType.Solid, color: "transparent" }, fontFamily: "Inter, system-ui, sans-serif", fontSize: 11 },
+      crosshair: { mode: CrosshairMode.Normal },
+      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.22 } },
+      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 4, barSpacing: 7 },
+    });
+    const candle = chart.addSeries(CandlestickSeries, { borderVisible: false, priceLineStyle: LineStyle.Dashed });
+    const area = chart.addSeries(AreaSeries, { lineWidth: 2, visible: false, priceLineStyle: LineStyle.Dashed });
+    const vol = chart.addSeries(HistogramSeries, { priceScaleId: "vol", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false });
+    chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+    chart.subscribeCrosshairMove((p) => {
+      const d = p.seriesData.get(candle) as { open?: number; high?: number; low?: number; close?: number } | undefined;
+      if (!p.time || !d || d.close === undefined) return setHover(null);
+      setHover({ time: Number(p.time) * 1000, open: d.open!, high: d.high!, low: d.low!, close: d.close, volume: 0 });
+    });
+    chartRef.current = chart;
+    candleRef.current = candle;
+    areaRef.current = area;
+    volRef.current = vol;
+    return () => {
+      chart.remove();
+      chartRef.current = null;
+    };
+  }, []);
 
-  const latest = candles[candles.length - 1];
+  // Theme colours come from the app's CSS variables.
+  useEffect(() => {
+    // The parent sets data-theme in its own effect, which runs after ours.
+    const raf = requestAnimationFrame(() => paintTheme());
+    return () => cancelAnimationFrame(raf);
+  }, [theme]);
+
+  function paintTheme() {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const up = cssVar("--green", "#00c278");
+    const down = cssVar("--red", "#fd4b4e");
+    const text = cssVar("--text-low", "#8a8f98");
+    const grid = cssVar("--border-subtle", "rgba(255,255,255,0.06)");
+    chart.applyOptions({
+      layout: { textColor: text },
+      grid: { vertLines: { color: grid }, horzLines: { color: grid } },
+    });
+    candleRef.current?.applyOptions({ upColor: up, downColor: down, wickUpColor: up, wickDownColor: down });
+    areaRef.current?.applyOptions({ lineColor: up, topColor: `${up}55`, bottomColor: `${up}00` });
+  }
+
+  useEffect(() => {
+    candleRef.current?.applyOptions({ visible: mode === "candles" });
+    areaRef.current?.applyOptions({ visible: mode === "area" });
+  }, [mode]);
+
+  // Full history whenever candles reload.
+  useEffect(() => {
+    if (!candleRef.current || candles.length === 0) return;
+    const up = cssVar("--green", "#00c278");
+    const down = cssVar("--red", "#fd4b4e");
+    candleRef.current.setData(candles.map((c) => ({ time: toSec(c.time), open: c.open, high: c.high, low: c.low, close: c.close })));
+    areaRef.current?.setData(candles.map((c) => ({ time: toSec(c.time), value: c.close })));
+    volRef.current?.setData(
+      candles.map((c) => ({ time: toSec(c.time), value: c.volume, color: `${c.close >= c.open ? up : down}40` }))
+    );
+    lastRef.current = { ...candles[candles.length - 1] };
+    setLastBar(lastRef.current);
+    const key = `${symbol}:${interval}`;
+    if (fittedKey.current !== key) {
+      chartRef.current?.timeScale().fitContent();
+      fittedKey.current = key;
+    }
+  }, [candles, symbol, interval]);
+
+  // Live tick: extend the last bar with the consolidated mid, or open a new one.
+  useEffect(() => {
+    const last = lastRef.current;
+    if (!liveMid || !(liveMid > 0) || !last || !candleRef.current) return;
+    const step = INTERVAL_MS[interval];
+    const bucket = Math.floor(Date.now() / step) * step;
+    const bar: CandlePoint =
+      bucket > last.time
+        ? { time: bucket, open: last.close, high: Math.max(last.close, liveMid), low: Math.min(last.close, liveMid), close: liveMid, volume: 0 }
+        : { ...last, high: Math.max(last.high, liveMid), low: Math.min(last.low, liveMid), close: liveMid };
+    candleRef.current.update({ time: toSec(bar.time), open: bar.open, high: bar.high, low: bar.low, close: bar.close });
+    areaRef.current?.update({ time: toSec(bar.time), value: bar.close });
+    lastRef.current = bar;
+    setLastBar(bar);
+  }, [liveMid, interval]);
+
+  const shown = hover ?? lastBar;
   const first = candles[0];
-  const active = hoverIdx !== null && candles[hoverIdx] ? candles[hoverIdx] : latest;
-
-  const lastClose = liveMid && liveMid > 0 ? liveMid : latest?.close ?? 0;
-  const pctChange =
-    first && first.open > 0
-      ? ((lastClose - first.open) / first.open) * 100
-      : 0;
-  const isUp = pctChange >= 0;
-
-  let minP = Infinity;
-  let maxP = -Infinity;
-  let maxVol = 0;
-  for (const c of candles) {
-    if (c.low < minP) minP = c.low;
-    if (c.high > maxP) maxP = c.high;
-    if (c.volume > maxVol) maxVol = c.volume;
-  }
-  if (!Number.isFinite(minP) || !Number.isFinite(maxP)) {
-    minP = 0;
-    maxP = 1;
-  }
-  const range = Math.max(maxP - minP, maxP * 0.002, 1e-6);
-  minP -= range * 0.06;
-  maxP += range * 0.06;
-  const fullRange = maxP - minP;
-
-  const xAt = (i: number) =>
-    padLeft + ((i + 0.5) / Math.max(1, candles.length)) * chartW;
-  const yAt = (price: number) =>
-    padTop + ((maxP - price) / fullRange) * chartH;
-
-  const candleW = Math.max(3, Math.min(10, (chartW / Math.max(1, candles.length)) * 0.64));
-
-  const linePoints = candles
-    .map((c, i) => `${xAt(i).toFixed(1)},${yAt(c.close).toFixed(1)}`)
-    .join(" ");
-  const areaPoints =
-    candles.length > 0
-      ? `${xAt(0).toFixed(1)},${(padTop + chartH).toFixed(1)} ${linePoints} ${xAt(
-          candles.length - 1
-        ).toFixed(1)},${(padTop + chartH).toFixed(1)}`
-      : "";
-
-  const gridTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => ({
-    y: padTop + t * chartH,
-    price: maxP - t * fullRange,
-  }));
-
-  const currentY = Math.max(padTop, Math.min(padTop + chartH, yAt(lastClose)));
+  const pct = first && lastBar ? ((lastBar.close - first.open) / first.open) * 100 : 0;
+  const sourceNames = (sources ?? []).map((v) => VENUE_LABELS[v]?.name ?? v);
 
   return (
     <div className="bp-chart-wrap">
       <div className="bp-chart-meta">
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>
-            {symbol}-PERP · {interval} · Unified
+        <div className="bp-chart-legend mono">
+          <span className="bp-chart-sym">
+            {symbol} · {interval}
           </span>
-          {active && (
-            <span className="mono c-muted" style={{ fontSize: 11 }}>
-              O <strong style={{ color: "var(--text-high)" }}>{fmtPx(active.open)}</strong>{" "}
-              H <strong style={{ color: "var(--text-high)" }}>{fmtPx(active.high)}</strong>{" "}
-              L <strong style={{ color: "var(--text-high)" }}>{fmtPx(active.low)}</strong>{" "}
-              C{" "}
-              <strong className={active.close >= active.open ? "c-green" : "c-red"}>
-                {fmtPx(active.close)}
-              </strong>
+          {shown && (
+            <span className="c-muted">
+              O <b>{fmtPx(shown.open)}</b> H <b>{fmtPx(shown.high)}</b> L <b>{fmtPx(shown.low)}</b> C{" "}
+              <b className={shown.close >= shown.open ? "c-green" : "c-red"}>{fmtPx(shown.close)}</b>
             </span>
           )}
-          <span className={`mono ${isUp ? "c-green" : "c-red"}`} style={{ fontSize: 11, fontWeight: 600 }}>
-            {isUp ? "+" : ""}
-            {pctChange.toFixed(2)}%
+          <span className={pct >= 0 ? "c-green" : "c-red"}>
+            {pct >= 0 ? "+" : ""}
+            {pct.toFixed(2)}%
           </span>
         </div>
-
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <div className="bp-tf-pills">
-            <button
-              className={`bp-tf-btn ${mode === "candles" ? "active" : ""}`}
-              onClick={() => setMode("candles")}
-            >
-              Candles
-            </button>
-            <button
-              className={`bp-tf-btn ${mode === "area" ? "active" : ""}`}
-              onClick={() => setMode("area")}
-            >
-              Area
-            </button>
-          </div>
-          <div className="bp-tf-pills">
             {INTERVALS.map((iv) => (
-              <button
-                key={iv}
-                className={`bp-tf-btn ${interval === iv ? "active" : ""}`}
-                onClick={() => onIntervalChange(iv)}
-              >
+              <button key={iv} className={`bp-tf-btn ${interval === iv ? "active" : ""}`} onClick={() => onIntervalChange(iv)}>
                 {iv}
               </button>
             ))}
           </div>
+          <div className="bp-tf-pills">
+            <button className={`bp-tf-btn ${mode === "candles" ? "active" : ""}`} onClick={() => setMode("candles")} title="Candles">
+              Candles
+            </button>
+            <button className={`bp-tf-btn ${mode === "area" ? "active" : ""}`} onClick={() => setMode("area")} title="Line">
+              Line
+            </button>
+          </div>
         </div>
       </div>
-
-      {candles.length === 0 ? (
-        <div
-          className="c-low"
-          style={{
-            flex: 1,
-            minHeight: 280,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          Streaming live {symbol} candles...
+      <div className="bp-chart-stage">
+        <div className="bp-chart-host" ref={hostRef} />
+        {candles.length === 0 && <div className="bp-chart-empty c-low">Loading {symbol} candles…</div>}
+      </div>
+      {sourceNames.length > 0 && (
+        <div className="bp-chart-source c-low">
+          Composite price, volume-weighted from {sourceNames.join(" + ")}. Live bar follows the consolidated mid.
         </div>
-      ) : (
-        <svg
-          viewBox={`0 0 ${width} ${height}`}
-          style={{ width: "100%", flex: 1, minHeight: 280, display: "block" }}
-          onMouseLeave={() => setHoverIdx(null)}
-          onMouseMove={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect();
-            const relX = ((e.clientX - rect.left) / rect.width) * width;
-            const idx = Math.round(((relX - padLeft) / chartW) * (candles.length - 1));
-            setHoverIdx(Math.max(0, Math.min(candles.length - 1, idx)));
-          }}
-        >
-          <defs>
-            <linearGradient id="bpAreaGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={isUp ? "#00c278" : "#fd4b4e"} stopOpacity="0.28" />
-              <stop offset="100%" stopColor={isUp ? "#00c278" : "#fd4b4e"} stopOpacity="0.0" />
-            </linearGradient>
-          </defs>
-
-          {/* Subtle Watermark (Backpack signature) */}
-          <text
-            x={padLeft + chartW / 2}
-            y={padTop + chartH / 2 + 8}
-            textAnchor="middle"
-            fill="var(--text-high)"
-            opacity="0.04"
-            fontSize="32"
-            fontWeight="800"
-            letterSpacing="0.04em"
-          >
-            PRIME BROKER
-          </text>
-
-          {/* Horizontal Grid + Right Price Scale */}
-          {gridTicks.map((g, i) => (
-            <g key={i}>
-              <line
-                x1={padLeft}
-                x2={width - padRight}
-                y1={g.y}
-                y2={g.y}
-                stroke="var(--border-subtle)"
-                strokeDasharray="2 3"
-              />
-              <text
-                x={width - padRight + 6}
-                y={g.y + 3}
-                fill="var(--text-low)"
-                fontSize="10"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                {fmtPx(g.price)}
-              </text>
-            </g>
-          ))}
-
-          {/* Volume Histogram at bottom */}
-          {maxVol > 0 &&
-            candles.map((c, i) => {
-              const vh = (c.volume / maxVol) * 32;
-              const up = c.close >= c.open;
-              return (
-                <rect
-                  key={`v-${c.time}`}
-                  x={xAt(i) - candleW / 2}
-                  y={height - 6 - vh}
-                  width={candleW}
-                  height={Math.max(1, vh)}
-                  fill={up ? "rgba(0, 194, 120, 0.25)" : "rgba(253, 75, 78, 0.25)"}
-                  rx="1"
-                />
-              );
-            })}
-
-          {/* Candlesticks or Area */}
-          {mode === "candles" ? (
-            candles.map((c, i) => {
-              const cx = xAt(i);
-              const up = c.close >= c.open;
-              const color = up ? "var(--green)" : "var(--red)";
-              const bodyTop = yAt(Math.max(c.open, c.close));
-              const bodyBot = yAt(Math.min(c.open, c.close));
-              const bodyH = Math.max(1.5, bodyBot - bodyTop);
-              return (
-                <g key={c.time}>
-                  <line
-                    x1={cx}
-                    x2={cx}
-                    y1={yAt(c.high)}
-                    y2={yAt(c.low)}
-                    stroke={color}
-                    strokeWidth="1.2"
-                  />
-                  <rect
-                    x={cx - candleW / 2}
-                    y={bodyTop}
-                    width={candleW}
-                    height={bodyH}
-                    fill={color}
-                    rx="1"
-                  />
-                </g>
-              );
-            })
-          ) : (
-            <>
-              <polygon points={areaPoints} fill="url(#bpAreaGrad)" />
-              <polyline
-                fill="none"
-                stroke={isUp ? "var(--green)" : "var(--red)"}
-                strokeWidth="2"
-                strokeLinejoin="round"
-                points={linePoints}
-              />
-            </>
-          )}
-
-          {/* Live Price Dashed Line + Right Axis Pill */}
-          <line
-            x1={padLeft}
-            x2={width - padRight}
-            y1={currentY}
-            y2={currentY}
-            stroke={isUp ? "var(--green)" : "var(--red)"}
-            strokeDasharray="3 3"
-            strokeWidth="1"
-            opacity="0.7"
-          />
-          <rect
-            x={width - padRight + 2}
-            y={currentY - 9}
-            width={padRight - 4}
-            height={18}
-            rx="4"
-            fill={isUp ? "var(--green)" : "var(--red)"}
-          />
-          <text
-            x={width - padRight + 6}
-            y={currentY + 3.5}
-            fill="#ffffff"
-            fontSize="10"
-            fontWeight="700"
-            fontFamily="JetBrains Mono, monospace"
-          >
-            {fmtPx(lastClose)}
-          </text>
-
-          {/* Hover Crosshair */}
-          {hoverIdx !== null && candles[hoverIdx] && (
-            <g>
-              <line
-                x1={xAt(hoverIdx)}
-                x2={xAt(hoverIdx)}
-                y1={padTop}
-                y2={height - 6}
-                stroke="var(--text-low)"
-                strokeDasharray="3 3"
-              />
-              <circle
-                cx={xAt(hoverIdx)}
-                cy={yAt(candles[hoverIdx].close)}
-                r="3.5"
-                fill="var(--text-high)"
-                stroke="var(--bg-l1)"
-                strokeWidth="1.5"
-              />
-            </g>
-          )}
-        </svg>
       )}
     </div>
   );

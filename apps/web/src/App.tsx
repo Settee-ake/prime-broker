@@ -86,15 +86,26 @@ function shortAddr(addr?: string | null) {
 
 type CenterTab = "chart" | "credit" | "funding" | "stress" | "treasury" | "solvency" | "info";
 
-const NAV_ITEMS: Array<{ tab: CenterTab; label: string; title: string; hint: string }> = [
-  { tab: "chart", label: "Trade", title: `Chart`, hint: "Smart-routed trading across 4 venues" },
-  { tab: "credit", label: "Credit", title: "Prime Credit", hint: "Multi-collateral margin & USDC borrowing" },
-  { tab: "funding", label: "Earn", title: "Funding Yield", hint: "Cross-venue funding arbitrage" },
-  { tab: "stress", label: "Risk", title: "Stress Lab", hint: "Liquidation stress test" },
-  { tab: "treasury", label: "Treasury", title: "Omnibus Treasury & Risk", hint: "Venue collateral, keeper & leg-risk" },
-  { tab: "solvency", label: "Proof", title: "Proof of Solvency", hint: "Merkle-verified reserves" },
-  { tab: "info", label: "Vault", title: "Prime Vault", hint: "On-chain vault & PDAs" },
+const TAB_TITLES: Record<CenterTab, string> = {
+  chart: "Chart",
+  credit: "Prime Credit",
+  funding: "Funding Yield",
+  stress: "Stress Test",
+  treasury: "Treasury",
+  solvency: "Proof of Reserves",
+  info: "Vault",
+};
+
+/** Five top-level destinations; Risk and Vault hold two views each. */
+const NAV_GROUPS: Array<{ label: string; tabs: CenterTab[]; hint: string }> = [
+  { label: "Trade", tabs: ["chart"], hint: "Smart-routed trading across every venue" },
+  { label: "Credit", tabs: ["credit"], hint: "Multi-collateral margin and USDC borrowing" },
+  { label: "Earn", tabs: ["funding"], hint: "Cross-venue funding arbitrage" },
+  { label: "Risk", tabs: ["stress", "treasury"], hint: "Stress tests, venue collateral and leg risk" },
+  { label: "Vault", tabs: ["info", "solvency"], hint: "On-chain vault and proof of reserves" },
 ];
+
+const groupOf = (tab: CenterTab) => NAV_GROUPS.find((g) => g.tabs.includes(tab)) ?? NAV_GROUPS[0];
 
 export default function App() {
   const auth = usePrimeAuth();
@@ -108,7 +119,10 @@ export default function App() {
   // Backpack-style workspace tabs
   const [centerTab, setCenterTab] = useState<CenterTab>("chart");
   const [primeCredit, setPrimeCredit] = useState<PrimeCreditSummary | null>(null);
-  const [bookTab, setBookTab] = useState<"book" | "venues">("book");
+  const [venueMenu, setVenueMenu] = useState<null | "ticker" | "book">(null);
+  const [bookVenues, setBookVenues] = useState<VenueId[]>([...ALL_VENUES]);
+  const [candleSources, setCandleSources] = useState<VenueId[]>([]);
+  const [health, setHealth] = useState<{ execution?: { mode?: string } } | null>(null);
   const [drawerTab, setDrawerTab] = useState<"positions" | "balances" | "history" | "pda">("positions");
   const [ticketMode, setTicketMode] = useState<"sor" | "hedge" | "vault">("sor");
 
@@ -193,9 +207,7 @@ export default function App() {
         nextMap.set(key, lv.size);
         const old = prevMap.get(key);
         if (prevMap.size > 0) {
-          if (old === undefined) {
-            deltas.set(key, { kind: "new", seq });
-          } else if (Math.abs(lv.size - old) > 1e-6) {
+          if (old !== undefined && Math.abs(lv.size - old) > 1e-6) {
             deltas.set(key, { kind: lv.size > old ? "up" : "down", seq });
           }
         }
@@ -212,43 +224,76 @@ export default function App() {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
 
-  // Initial load + live WebSocket feed
+  useEffect(() => {
+    if (!venueMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest(".bp-venue-menu-anchor")) setVenueMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setVenueMenu(null);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [venueMenu]);
+
+  // Live feed: subscribe to the active market only; reconnect with backoff.
+  const wsRef = useRef<WebSocket | null>(null);
+  const symbolRef = useRef(symbol);
+  const ownerRef = useRef(activeOwner);
+  symbolRef.current = symbol;
+  ownerRef.current = activeOwner;
+
   useEffect(() => {
     let alive = true;
-    const ownerQs = activeOwner ? `?owner=${encodeURIComponent(activeOwner)}` : "";
-    Promise.all([fetch(`/api/book?symbol=${symbol}`), fetch(`/api/account${ownerQs}`)])
-      .then(async ([bRes, aRes]) => {
-        if (bRes.ok && alive) {
-          const b = (await bRes.json()) as UnifiedBook;
-          setBooks((prev) => ({ ...prev, [symbol]: b }));
-        }
-        if (aRes.ok && alive) {
-          setAccount((await aRes.json()) as PrimeAccountState);
-        }
-      })
-      .catch(() => {});
-
+    let retry = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
-    ws.onopen = () => alive && setWsConnected(true);
-    ws.onclose = () => alive && setWsConnected(false);
-    ws.onmessage = (ev) => {
-      if (!alive) return;
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === "tick") {
-          setBooks(msg.books);
-          if (!activeOwner) setAccount(msg.account);
+    const connect = () => {
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      wsRef.current = ws;
+      ws.onopen = () => {
+        if (!alive) return;
+        retry = 0;
+        setWsConnected(true);
+        ws.send(JSON.stringify({ type: "subscribe", symbol: symbolRef.current }));
+      };
+      ws.onclose = () => {
+        if (!alive) return;
+        setWsConnected(false);
+        timer = setTimeout(connect, Math.min(10_000, 800 * 2 ** retry++));
+      };
+      ws.onmessage = (ev) => {
+        if (!alive) return;
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "book" && msg.book) {
+            setBooks((prev) => ({ ...prev, [msg.symbol]: msg.book }));
+          } else if (msg.type === "account" && !ownerRef.current && msg.account) {
+            setAccount(msg.account);
+          }
+        } catch {
+          // ignore malformed frames
         }
-      } catch {
-        // ignore
-      }
+      };
     };
+    connect();
+    fetch("/api/health")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((h) => alive && h && setHealth(h))
+      .catch(() => {});
     return () => {
       alive = false;
-      ws.close();
+      if (timer) clearTimeout(timer);
+      wsRef.current?.close();
     };
   }, []);
+
+  useEffect(() => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "subscribe", symbol }));
+  }, [symbol]);
 
   useEffect(() => {
     const ownerQs = activeOwner ? `?owner=${encodeURIComponent(activeOwner)}` : "";
@@ -271,11 +316,16 @@ export default function App() {
     const load = () => {
       fetch(`/api/klines?symbol=${symbol}&interval=${interval}`)
         .then((r) => (r.ok ? r.json() : null))
-        .then((d) => alive && d?.candles && setCandles(d.candles))
+        .then((d) => {
+          if (!alive || !d?.candles) return;
+          setCandles(d.candles);
+          setCandleSources(d.sources ?? []);
+        })
         .catch(() => {});
     };
+    setCandles([]);
     load();
-    const t = setInterval(load, 15_000);
+    const t = setInterval(load, 30_000);
     return () => {
       alive = false;
       clearInterval(t);
@@ -395,8 +445,9 @@ export default function App() {
   // Orderbook calculations + Bid/Ask Imbalance Ratio
   const { asksView, bidsView, maxCum, bidPct } = useMemo(() => {
     // Show the consolidated ladder in price order (the engine sorts by fee-adjusted price for routing).
-    const rawAsks = [...(activeBook?.asks ?? [])].sort((a, b) => a.price - b.price).slice(0, 10);
-    const rawBids = [...(activeBook?.bids ?? [])].sort((a, b) => b.price - a.price).slice(0, 10);
+    const shown = (lv: { venue: VenueId }) => bookVenues.includes(lv.venue);
+    const rawAsks = [...(activeBook?.asks ?? [])].filter(shown).sort((a, b) => a.price - b.price).slice(0, 10);
+    const rawBids = [...(activeBook?.bids ?? [])].filter(shown).sort((a, b) => b.price - a.price).slice(0, 10);
     let askCum = 0;
     const asksWithCum = rawAsks.map((a) => {
       askCum += a.size;
@@ -414,6 +465,13 @@ export default function App() {
       maxCum: Math.max(askCum, bidCum, 1),
       bidPct: Math.round((bidCum / totalDepth) * 100),
     };
+  }, [activeBook, bookVenues]);
+
+  const venueHealth = useMemo(() => {
+    const rows = ALL_VENUES.map((v) => ({ v, snap: activeBook?.venues?.[v] }));
+    const live = rows.filter((r) => r.snap?.healthy);
+    const lat = live.map((r) => r.snap!.latencyMs).sort((a, b) => a - b);
+    return { rows, live: live.length, medianMs: lat.length ? lat[Math.floor(lat.length / 2)] : null };
   }, [activeBook]);
 
   const currentFunding = useMemo(
@@ -484,27 +542,23 @@ export default function App() {
               P
             </div>
             <nav className="bp-nav">
-              {NAV_ITEMS.map((item) => (
+              {NAV_GROUPS.map((g) => (
                 <button
-                  key={item.tab}
-                  className={`bp-nav-btn ${centerTab === item.tab ? "active" : ""}`}
+                  key={g.label}
+                  className={`bp-nav-btn ${g.tabs.includes(centerTab) ? "active" : ""}`}
                   onClick={() => {
-                    setCenterTab(item.tab);
-                    if (item.tab === "info") setDrawerTab("pda");
+                    setCenterTab(g.tabs[0]);
+                    if (g.tabs[0] === "info") setDrawerTab("pda");
                   }}
-                  title={item.hint}
+                  title={g.hint}
                 >
-                  {item.label}
+                  {g.label}
                 </button>
               ))}
             </nav>
           </div>
 
           <div className="bp-topbar-right">
-            <span
-              className={`bp-dot ${account?.solanaConnected ? "green" : "red"}`}
-              title={account?.solanaConnected ? "Solana Prime Vault live" : "Prime Vault program not deployed / RPC offline"}
-            />
             <button
               className="bp-pill-secondary"
               style={{ color: "var(--green)", borderColor: "rgba(0, 194, 120, 0.35)" }}
@@ -531,7 +585,7 @@ export default function App() {
                   });
                   setCenterTab("treasury");
                   setToast({
-                    text: "Guided Prime Demo complete: 4-Venue SOR + Delta-Neutral Hedge (92.5% margin saved) + Leg-Risk Auto-Unwind verified",
+                    text: "Guided Prime Demo complete: Multi-venue SOR + Delta-Neutral Hedge (92.5% margin saved) + Leg-Risk Auto-Unwind verified",
                   });
                 } finally {
                   setBusy(false);
@@ -541,15 +595,6 @@ export default function App() {
             >
               ▶ Prime Demo
             </button>
-
-            <span
-              className="bp-pill-secondary mono"
-              style={{ fontSize: 11, cursor: "default" }}
-              title={`Program ${account?.programId ?? ""}`}
-            >
-              <span className={`bp-dot ${wsConnected ? "green" : "red"}`} />
-              Solana {account?.solanaCluster ?? "localnet"}
-            </span>
 
             <button
               className="bp-icon-btn"
@@ -580,42 +625,6 @@ export default function App() {
         {/* Main Workspace: Left (Prime Hero + Ticker + Chart/Book + Bottom Drawer) | Right (Ticket) */}
         <div className="bp-workspace">
           <div className="bp-left-col">
-            {/* Prime Broker Portfolio Hero Bar (Flat Institutional Surface) */}
-            <div className="bp-card bp-prime-hero">
-              <div className="bp-hero-metrics">
-                <div className="bp-hero-metric">
-                  <span className="bp-hero-label">Unified Prime Equity</span>
-                  <span className="bp-hero-val mono">
-                    {account ? fmtUsd(account.margin.equityUsd) : "—"}
-                  </span>
-                </div>
-                <div className="bp-hero-metric">
-                  <span className="bp-hero-label">Margin Saved (Netting)</span>
-                  <span className="bp-hero-val mono c-green">
-                    {account ? `${fmtUsd(account.margin.capitalSavedUsd)} (${account.margin.capitalSavedPct.toFixed(1)}%)` : "—"}
-                  </span>
-                </div>
-                <div className="bp-hero-metric">
-                  <span className="bp-hero-label">Prime Credit Available</span>
-                  <span className="bp-hero-val mono" style={{ color: "var(--accent-blue)" }}>
-                    {primeCredit ? fmtUsd(primeCredit.availableCreditUsd) : "—"}
-                    {primeCredit && primeCredit.borrowedUsdc > 0 && (
-                      <span className="c-low" style={{ fontSize: 10.5, fontWeight: 500, marginLeft: 5 }}>
-                        (Debt {fmtUsd(primeCredit.borrowedUsdc)})
-                      </span>
-                    )}
-                  </span>
-                </div>
-                <div className="bp-hero-metric">
-                  <span className="bp-hero-label">Collateral Carry</span>
-                  <span className="bp-hero-val mono c-green">
-                    {primeCredit ? `+${primeCredit.blendedCollateralYieldAprPct.toFixed(2)}% APY` : "—"}
-                  </span>
-                </div>
-              </div>
-
-            </div>
-
             {/* Market Stats Ribbon */}
             <div className="bp-card bp-ticker-card">
               <button
@@ -637,9 +646,9 @@ export default function App() {
                   <div className="bp-coin-badge">{symbol.slice(0, 3)}</div>
                 )}
                 <div style={{ textAlign: "left" }}>
-                  <div>
+                  <div className="bp-pair-line">
                     <span className="bp-pair-title">{symbol}</span>
-                    <span className="bp-pair-sub">-PERP ▾</span>
+                    <span className="bp-chevron" aria-hidden>▾</span>
                   </div>
                   {activeTokenMeta && (
                     <div className="c-low" style={{ fontSize: 10.5, lineHeight: 1.1 }}>
@@ -650,15 +659,39 @@ export default function App() {
                 <span className="bp-lev-tag">{activeTokenMeta?.maxLeverage ?? 10}x</span>
               </button>
 
+              <div className="bp-venue-menu-anchor">
+                <button
+                  type="button"
+                  className={`bp-venue-trigger ${venueMenu === "ticker" ? "open" : ""}`}
+                  onClick={() => setVenueMenu(venueMenu === "ticker" ? null : "ticker")}
+                  title="Venue health and latency"
+                >
+                  <span className="bp-logo-stack">
+                    {venueHealth.rows.slice(0, 4).map(({ v }) => (
+                      <img key={v} src={VENUE_LABELS[v].logoUrl} alt="" />
+                    ))}
+                  </span>
+                  <span className="bp-stat">
+                    <span className="bp-stat-label">Venues</span>
+                    <span className="bp-stat-val mono">
+                      {venueHealth.live}/{ALL_VENUES.length}
+                      {venueHealth.medianMs !== null && <span className="c-low"> · {venueHealth.medianMs}ms</span>}
+                    </span>
+                  </span>
+                  <span className="bp-chevron" aria-hidden>▾</span>
+                </button>
+                {venueMenu === "ticker" && (
+                  <VenueMenu
+                    title={`${symbol} liquidity by venue`}
+                    book={activeBook}
+                    onClose={() => setVenueMenu(null)}
+                  />
+                )}
+              </div>
+
               <div className="bp-ticker-stats">
                 <div className="bp-stat">
-                  <span
-                    key={`tmid-${symbol}-${priceTick.seq}`}
-                    className={`bp-stat-big mono ${
-                      priceTick.dir === "down" ? "c-red tick-down" : priceTick.dir === "up" ? "c-green tick-up" : "c-green"
-                    }`}
-                    style={{ padding: "0 4px", marginLeft: -4 }}
-                  >
+                  <span className={`bp-stat-big mono bp-color-ease ${priceTick.dir === "down" ? "c-red" : "c-green"}`}>
                     {fmtPrice(activeBook?.midPrice)}
                     {priceTick.dir && (
                       <span className="bp-tick-arrow">
@@ -666,9 +699,7 @@ export default function App() {
                       </span>
                     )}
                   </span>
-                  <span className="bp-stat-label mono">
-                    4-Venue Mid
-                  </span>
+                  <span className="bp-stat-label">Consolidated mid</span>
                 </div>
                 <div className="bp-stat">
                   <span className="bp-stat-label">Unified Spread</span>
@@ -684,31 +715,11 @@ export default function App() {
                       : "—"}
                   </span>
                 </div>
-                {ALL_VENUES.map((v) => {
-                  const snap = activeBook?.venues?.[v];
-                  const meta = VENUE_LABELS[v];
-                  return (
-                    <div key={v} className="bp-stat">
-                      <span className="bp-stat-label" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                        <img src={meta.logoUrl} alt={meta.name} className="bp-venue-logo-xs" />
-                        {meta.short}
-                      </span>
-                      <span className="bp-stat-val mono" style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                        <span className={`bp-dot ${snap?.healthy ? "green" : "red"}`} />
-                        {snap?.healthy ? `${snap.latencyMs}ms` : "—"}
-                      </span>
-                    </div>
-                  );
-                })}
-                <div className="bp-stat">
-                  <span className="bp-stat-label">Margin Saved</span>
-                  <span className="bp-stat-val mono c-green">
-                    {account && account.margin.capitalSavedUsd > 0
-                      ? `${fmtUsd(account.margin.capitalSavedUsd, 0)} (${account.margin.capitalSavedPct.toFixed(0)}%)`
-                      : "Up to 92.5%"}
-                  </span>
-                </div>
               </div>
+
+            </div>
+
+            {/* Middle Split              </div>
             </div>
 
             {/* Middle Split: Chart / Yield / Stress (Left) + Order Book (Center-Right) */}
@@ -716,9 +727,21 @@ export default function App() {
               {/* Chart & Analytics Card */}
               <div className="bp-card" style={{ display: "flex", flexDirection: "column" }}>
                 <div className="bp-card-head">
-                  <span className="bp-card-title">
-                    {NAV_ITEMS.find((n) => n.tab === centerTab)?.title ?? "Chart"}
-                  </span>
+                  {groupOf(centerTab).tabs.length > 1 ? (
+                    <div className="bp-seg-tabs">
+                      {groupOf(centerTab).tabs.map((t) => (
+                        <button
+                          key={t}
+                          className={`bp-seg-tab ${centerTab === t ? "active" : ""}`}
+                          onClick={() => setCenterTab(t)}
+                        >
+                          {TAB_TITLES[t]}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="bp-card-title">{TAB_TITLES[centerTab]}</span>
+                  )}
 
                   {centerTab === "chart" && (
                     <button
@@ -744,6 +767,8 @@ export default function App() {
                   <PriceChart
                     symbol={symbol}
                     candles={candles}
+                    sources={candleSources}
+                    theme={theme}
                     interval={interval}
                     onIntervalChange={setIntervalState}
                     liveMid={activeBook?.midPrice}
@@ -758,7 +783,7 @@ export default function App() {
                           Live Cross-Venue Funding Yield Scanner
                         </div>
                         <div className="c-low" style={{ fontSize: 11.5 }}>
-                          Capture Phoenix, Pacifica &amp; Backpack funding spreads across 24 markets with 13.3× Prime Vault capital efficiency.
+                          Capture funding spreads between venues across 24 markets, margined once in the Prime Vault.
                         </div>
                       </div>
                     </div>
@@ -778,7 +803,7 @@ export default function App() {
                           const canDeploy = ALL_MARKETS.includes(o.symbol as MarketSymbol);
                           return (
                             <tr key={o.symbol}>
-                              <td style={{ fontWeight: 700 }}>{o.symbol}-PERP</td>
+                              <td style={{ fontWeight: 700 }}>{o.symbol}</td>
                               <td>
                                 <span className={`bp-venue-tag ${o.longVenue}`}>L {o.longVenue.slice(0, 3).toUpperCase()}</span>{" "}
                                 <span className={`bp-venue-tag ${o.shortVenue}`}>S {o.shortVenue.slice(0, 3).toUpperCase()}</span>
@@ -976,26 +1001,35 @@ export default function App() {
               {/* Order Book Card (Backpack signature compact center book) */}
               <div className="bp-card bp-book-card">
                 <div className="bp-card-head">
-                  <div className="bp-seg-tabs">
+                  <span className="bp-card-title">Order Book</span>
+                  <div className="bp-venue-menu-anchor">
                     <button
-                      className={`bp-seg-tab ${bookTab === "book" ? "active" : ""}`}
-                      onClick={() => setBookTab("book")}
+                      type="button"
+                      className={`bp-filter-btn ${venueMenu === "book" ? "open" : ""}`}
+                      onClick={() => setVenueMenu(venueMenu === "book" ? null : "book")}
+                      title="Choose which venues the book shows"
                     >
-                      Book
+                      {bookVenues.length === ALL_VENUES.length ? "All venues" : `${bookVenues.length} venues`}
+                      <span className="bp-chevron" aria-hidden>▾</span>
                     </button>
-                    <button
-                      className={`bp-seg-tab ${bookTab === "venues" ? "active" : ""}`}
-                      onClick={() => setBookTab("venues")}
-                    >
-                      Venues
-                    </button>
+                    {venueMenu === "book" && (
+                      <VenueMenu
+                        title="Show liquidity from"
+                        book={activeBook}
+                        selected={bookVenues}
+                        onToggle={(v) =>
+                          setBookVenues((prev) =>
+                            prev.includes(v) ? (prev.length > 1 ? prev.filter((x) => x !== v) : prev) : [...prev, v]
+                          )
+                        }
+                        onAll={() => setBookVenues([...ALL_VENUES])}
+                        onClose={() => setVenueMenu(null)}
+                        align="right"
+                      />
+                    )}
                   </div>
-                  <span className="mono c-low" style={{ fontSize: 11 }}>
-                    4 VENUES
-                  </span>
                 </div>
 
-                {bookTab === "book" ? (
                   <>
                     <div className="bp-book-cols">
                       <span>Price (USD)</span>
@@ -1006,12 +1040,11 @@ export default function App() {
                     <div className="bp-book-rows mono">
                       {asksView.map((lv, idx) => {
                         const delta = obDeltaMap.get(`a:${lv.price}`);
-                        const rowAnim = delta?.kind === "new" ? "ob-flash-ask" : "";
                         const sizeAnim = delta?.kind === "up" ? "ob-size-up" : delta?.kind === "down" ? "ob-size-down" : "";
                         return (
                           <div
-                            key={`a-${idx}-${lv.price}-${delta?.kind === "new" ? delta.seq : 0}`}
-                            className={`bp-book-row ${rowAnim}`}
+                            key={`a-${asksView.length - idx}`}
+                            className="bp-book-row"
                             onClick={() => {
                               setSide("buy");
                               setSizeInput(fmtSize(lv.size));
@@ -1019,7 +1052,7 @@ export default function App() {
                           >
                             <div
                               className="bp-depth-bar ask"
-                              style={{ width: `${Math.min(100, (lv.cum / maxCum) * 100)}%` }}
+                              style={{ transform: `scaleX(${Math.min(1, lv.cum / maxCum)})` }}
                             />
                             <span className="px-cell c-red">
                               {fmtPrice(lv.price)}
@@ -1041,11 +1074,7 @@ export default function App() {
 
                     <div className="bp-book-mid mono">
                       <span
-                        key={`obmid-${symbol}-${priceTick.seq}`}
-                        style={{ fontSize: 15, fontWeight: 700, padding: "1px 5px", marginLeft: -5 }}
-                        className={
-                          priceTick.dir === "down" ? "c-red tick-down" : priceTick.dir === "up" ? "c-green tick-up" : "c-green"
-                        }
+                        className={`bp-book-mid-px ${priceTick.dir === "down" ? "c-red" : "c-green"}`}
                       >
                         {fmtPrice(activeBook?.midPrice)}
                         {priceTick.dir && (
@@ -1062,12 +1091,11 @@ export default function App() {
                     <div className="bp-book-rows mono">
                       {bidsView.map((lv, idx) => {
                         const delta = obDeltaMap.get(`b:${lv.price}`);
-                        const rowAnim = delta?.kind === "new" ? "ob-flash-bid" : "";
                         const sizeAnim = delta?.kind === "up" ? "ob-size-up" : delta?.kind === "down" ? "ob-size-down" : "";
                         return (
                           <div
-                            key={`b-${idx}-${lv.price}-${delta?.kind === "new" ? delta.seq : 0}`}
-                            className={`bp-book-row ${rowAnim}`}
+                            key={`b-${idx}`}
+                            className="bp-book-row"
                             onClick={() => {
                               setSide("sell");
                               setSizeInput(fmtSize(lv.size));
@@ -1075,7 +1103,7 @@ export default function App() {
                           >
                             <div
                               className="bp-depth-bar bid"
-                              style={{ width: `${Math.min(100, (lv.cum / maxCum) * 100)}%` }}
+                              style={{ transform: `scaleX(${Math.min(1, lv.cum / maxCum)})` }}
                             />
                             <span className="px-cell c-green">
                               {fmtPrice(lv.price)}
@@ -1107,38 +1135,6 @@ export default function App() {
                       </div>
                     </div>
                   </>
-                ) : (
-                  <div className="bp-panel-body mono" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    {ALL_VENUES.map((v) => {
-                      const snap = activeBook?.venues?.[v];
-                      const meta = VENUE_LABELS[v];
-                      return (
-                        <div key={v} className="bp-kv-list">
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-                            <span style={{ fontWeight: 700, color: meta.color, display: "inline-flex", alignItems: "center", gap: 6 }}>
-                              <img src={meta.logoUrl} alt={meta.name} className="bp-venue-logo" />
-                              {meta.name}
-                            </span>
-                            <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11 }}>
-                              <span className={`bp-dot ${snap?.healthy ? "green" : "red"}`} />
-                              {snap?.healthy ? `${snap.latencyMs}ms` : "offline"}
-                            </span>
-                          </div>
-                          <div className="bp-kv">
-                            <span className="bp-kv-k">Best Bid / Ask</span>
-                            <span>
-                              {fmtPrice(snap?.bestBid)} / {fmtPrice(snap?.bestAsk)}
-                            </span>
-                          </div>
-                          <div className="bp-kv">
-                            <span className="bp-kv-k">Execution</span>
-                            <span>{meta.path}</span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
               </div>
             </div>
 
@@ -1213,7 +1209,7 @@ export default function App() {
                             Math.abs(v) < 1e-6 ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(2)}`;
                           return (
                             <tr key={p.symbol}>
-                              <td style={{ fontWeight: 700 }}>{p.symbol}-PERP</td>
+                              <td style={{ fontWeight: 700 }}>{p.symbol}</td>
                               <td className={p.phoenixBase > 0 ? "c-green" : p.phoenixBase < 0 ? "c-red" : "c-low"}>
                                 {fmtLeg(p.phoenixBase)}
                               </td>
@@ -1450,7 +1446,7 @@ export default function App() {
                   <div className="bp-field-label">
                     <span>Routing Venues</span>
                     <span className="c-low mono" style={{ fontSize: 10.5 }}>
-                      {selectedVenues.length}/4 active
+                      {selectedVenues.length}/{ALL_VENUES.length} active
                     </span>
                   </div>
                   <div className="bp-venue-toggles">
@@ -1659,12 +1655,12 @@ export default function App() {
 
             {errorMsg && <div className="bp-error">{errorMsg}</div>}
 
-            {/* Bottom-Right Prime Margin Card (mirrors Backpack's bottom-right utility card) */}
-            <div className="bp-promo-card">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={{ fontWeight: 700, fontSize: 12 }}>Unified Prime Margin</span>
-                <span className="mono c-green" style={{ fontSize: 11, fontWeight: 700 }}>
-                  {account ? `${account.margin.marginUtilizationPct.toFixed(1)}% Used` : "0.0% Used"}
+            {/* Prime account summary (was the second header row) */}
+            <div className="bp-account-card">
+              <div className="bp-account-head">
+                <span>Prime account</span>
+                <span className="mono c-low">
+                  {account ? `${account.margin.marginUtilizationPct.toFixed(1)}% margin used` : "—"}
                 </span>
               </div>
               <div className="bp-progress">
@@ -1673,12 +1669,48 @@ export default function App() {
                   style={{ width: `${Math.min(100, account?.margin.marginUtilizationPct ?? 0)}%` }}
                 />
               </div>
-              <div className="c-low" style={{ fontSize: 11 }}>
-                Single USDC vault nets Phoenix, Pacifica, Backpack &amp; Imperial positions on-chain — freeing up to 92.5% hedge collateral.
+              <div className="bp-account-grid mono">
+                <span className="bp-kv-k">Equity</span>
+                <span>{account ? fmtUsd(account.margin.equityUsd) : "—"}</span>
+                <span className="bp-kv-k">Margin saved by netting</span>
+                <span className="c-green">
+                  {account ? `${fmtUsd(account.margin.capitalSavedUsd, 0)} · ${account.margin.capitalSavedPct.toFixed(0)}%` : "—"}
+                </span>
+                <span className="bp-kv-k">Credit available</span>
+                <span>
+                  {primeCredit ? fmtUsd(primeCredit.availableCreditUsd, 0) : "—"}
+                  {primeCredit && primeCredit.borrowedUsdc > 0 && (
+                    <span className="c-low"> · debt {fmtUsd(primeCredit.borrowedUsdc, 0)}</span>
+                  )}
+                </span>
+                <span className="bp-kv-k">Collateral carry</span>
+                <span className="c-green">
+                  {primeCredit ? `+${primeCredit.blendedCollateralYieldAprPct.toFixed(2)}% APY` : "—"}
+                </span>
               </div>
             </div>
           </aside>
         </div>
+
+        <footer className="bp-footer mono">
+          <span className="bp-footer-item" title={wsConnected ? "Live stream connected" : "Reconnecting to stream"}>
+            <span className={`bp-dot ${wsConnected ? "green" : "red"}`} />
+            {wsConnected ? "Live" : "Reconnecting"}
+          </span>
+          <span className="bp-footer-item" title={`Program ${account?.programId ?? ""}`}>
+            <span className={`bp-dot ${account?.solanaConnected ? "green" : "red"}`} />
+            Solana {account?.solanaCluster ?? "localnet"}
+          </span>
+          <span className="bp-footer-item">
+            Venues {venueHealth.live}/{ALL_VENUES.length}
+            {venueHealth.medianMs !== null && ` · ${venueHealth.medianMs}ms`}
+          </span>
+          <span className="bp-footer-item">
+            Execution {health?.execution?.mode === "live" ? "live" : "paper"}
+          </span>
+          <span className="bp-footer-spacer" />
+          <span className="bp-footer-item c-low">Solana Prime Broker</span>
+        </footer>
       </div>
 
       {/* 24-Token Searchable Market Selector Modal */}
@@ -1691,7 +1723,7 @@ export default function App() {
                   Solana Perp Markets ({tokens.length || ALL_MARKETS.length})
                 </div>
                 <div className="c-low" style={{ fontSize: 11.5 }}>
-                  Live liquidity aggregated across Phoenix, Pacifica, Backpack &amp; Imperial
+                  Live liquidity consolidated across {ALL_VENUES.length} Solana perp venues
                 </div>
               </div>
               <button className="bp-icon-btn" onClick={() => setPickerOpen(false)}>
@@ -1753,7 +1785,7 @@ export default function App() {
                               }}
                             />
                             <div>
-                              <div style={{ fontWeight: 700 }}>{t.symbol}-PERP</div>
+                              <div style={{ fontWeight: 700 }}>{t.symbol}</div>
                               <div className="c-low" style={{ fontSize: 10.5, fontFamily: "Inter, sans-serif" }}>
                                 {t.name}
                               </div>
@@ -1823,6 +1855,72 @@ export default function App() {
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+function VenueMenu({
+  title,
+  book,
+  selected,
+  onToggle,
+  onAll,
+  onClose,
+  align = "left",
+}: {
+  title: string;
+  book: UnifiedBook | null;
+  selected?: VenueId[];
+  onToggle?: (v: VenueId) => void;
+  onAll?: () => void;
+  onClose: () => void;
+  align?: "left" | "right";
+}) {
+  return (
+    <div className={`bp-venue-menu ${align}`} role="menu">
+      <div className="bp-venue-menu-head">
+        <span>{title}</span>
+        {onAll ? (
+          <button className="bp-link-btn" onClick={onAll}>
+            Select all
+          </button>
+        ) : (
+          <button className="bp-link-btn" onClick={onClose}>
+            Close
+          </button>
+        )}
+      </div>
+      <div className="bp-venue-menu-cols mono">
+        <span>Venue</span>
+        <span>Bid</span>
+        <span>Ask</span>
+        <span>Latency</span>
+      </div>
+      {ALL_VENUES.map((v) => {
+        const snap = book?.venues?.[v];
+        const meta = VENUE_LABELS[v];
+        const on = selected ? selected.includes(v) : true;
+        const Row = onToggle ? "button" : "div";
+        return (
+          <Row
+            key={v}
+            className={`bp-venue-menu-row ${onToggle ? "toggle" : ""} ${on ? "" : "off"}`}
+            onClick={onToggle ? () => onToggle(v) : undefined}
+          >
+            <span className="bp-venue-menu-name">
+              {onToggle && <span className={`bp-check ${on ? "on" : ""}`} aria-hidden />}
+              <img src={meta.logoUrl} alt="" className="bp-venue-logo-xs" />
+              {meta.name}
+            </span>
+            <span className="mono c-green">{snap?.healthy ? fmtPrice(snap.bestBid) : "—"}</span>
+            <span className="mono c-red">{snap?.healthy ? fmtPrice(snap.bestAsk) : "—"}</span>
+            <span className="mono bp-venue-menu-lat">
+              <span className={`bp-dot ${snap?.healthy ? "green" : "red"}`} />
+              {snap?.healthy ? `${snap.latencyMs}ms` : "offline"}
+            </span>
+          </Row>
+        );
+      })}
     </div>
   );
 }
