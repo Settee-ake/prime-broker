@@ -10,6 +10,7 @@ import { WebSocketServer } from "ws";
 
 import { AccountStore, type StoredUserLedger } from "./accountStore.js";
 import { verifyPrivyAuthHeader } from "./auth.js";
+import { requireWriteAuth, resolveAuthMode } from "./authMiddleware.js";
 import { mergeUnifiedBook } from "./book.js";
 import {
   COLLATERAL_ASSETS,
@@ -244,6 +245,7 @@ async function refreshAllBooks(forceAll = false) {
 const app = express();
 app.use(cors());
 app.use(express.json());
+app.use(requireWriteAuth());
 
 app.get("/api/health", (_req, res) => {
   const sol = books.get("SOL");
@@ -257,6 +259,7 @@ app.get("/api/health", (_req, res) => {
       imperial: sol?.venues.imperial.healthy ?? false,
     },
     solana: solanaVault.status,
+    authMode: resolveAuthMode(),
     updatedAt: Date.now(),
   });
 });
@@ -917,7 +920,7 @@ app.post("/api/reset", (req, res) => {
 
 app.get("/api/auth/session", async (req, res) => {
   const session = await verifyPrivyAuthHeader(req.headers.authorization);
-  res.json(session);
+  res.json({ ...session, authMode: resolveAuthMode() });
 });
 
 app.get("/api/prime/credit", (req, res) => {
@@ -1252,6 +1255,14 @@ async function start() {
     await refreshAllBooks(false);
     broadcastTick();
   }, POLL_INTERVAL_MS);
+
+  const authMode = resolveAuthMode();
+  if (authMode === "enforce" && !process.env.PRIVY_APP_SECRET) {
+    console.warn(
+      "[auth] PRIME_AUTH_MODE=enforce without PRIVY_APP_SECRET: write routes require a valid Privy JWT, but owner->wallet binding is disabled"
+    );
+  }
+  console.log(`[auth] write-route auth mode: ${authMode}`);
 
   server.listen(PORT, () => {
     console.log(

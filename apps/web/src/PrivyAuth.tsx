@@ -1,6 +1,7 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -48,8 +49,38 @@ export function usePrimeAuth() {
   return useContext(PrimeAuthContext);
 }
 
+/**
+ * Attaches the Privy access token to every same-origin `/api/*` request so the
+ * engine's write-route auth (PRIME_AUTH_MODE=enforce) can verify the caller.
+ */
+function useApiAuthHeader(getAccessToken: () => Promise<string | null>, authenticated: boolean) {
+  useEffect(() => {
+    if (!authenticated) return;
+    const originalFetch = window.fetch;
+    const patched: typeof window.fetch = async (input, init) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const isApi =
+        url.startsWith("/api/") || url.startsWith(`${window.location.origin}/api/`);
+      if (!isApi) return originalFetch(input, init);
+      const token = await getAccessToken().catch(() => null);
+      if (!token) return originalFetch(input, init);
+      const headers = new Headers(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined)
+      );
+      if (!headers.has("authorization")) headers.set("authorization", `Bearer ${token}`);
+      return originalFetch(input, { ...init, headers });
+    };
+    window.fetch = patched;
+    return () => {
+      if (window.fetch === patched) window.fetch = originalFetch;
+    };
+  }, [getAccessToken, authenticated]);
+}
+
 function PrivyBridge({ children }: { children: ReactNode }) {
-  const { ready, authenticated, user, login, logout } = usePrivy();
+  const { ready, authenticated, user, login, logout, getAccessToken } = usePrivy();
+  useApiAuthHeader(getAccessToken, authenticated);
 
   const solanaWallet = user?.linkedAccounts?.find(
     (a) =>
