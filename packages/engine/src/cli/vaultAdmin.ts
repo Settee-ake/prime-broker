@@ -9,6 +9,7 @@
  *                              Flags: --admin <squads vault> --guardian <pubkey> --keeper <pubkey>
  *                                     [--timelock 86400] [--max-pnl 50000] [--im 1000] [--mm 500] [--hedge 150]
  *   pause | unpause            Signed by --signer keypair.json (guardian or admin may pause; only admin unpauses).
+ *                              Without --signer, printed for Squads (admin, or --as guardian).
  *   propose                    Timelocked config change. Prints an unsigned transaction for the Squads admin
  *                              to import (Squads → Transactions → Import). Same flags as init, plus --penalty.
  *                              Omitted flags keep their current on-chain value.
@@ -140,18 +141,21 @@ async function main() {
     }
     case "pause":
     case "unpause": {
-      const signer = loadKeypair(flags.signer);
-      await send(
-        ix(
-          "set_paused",
-          [
-            { pubkey: signer.publicKey, isSigner: true, isWritable: false },
-            { pubkey: vaultPda, isSigner: false, isWritable: true },
-          ],
-          Buffer.from([command === "pause" ? 1 : 0])
-        ),
-        signer
-      );
+      const data = Buffer.from([command === "pause" ? 1 : 0]);
+      const keys = (authority: PublicKey) => [
+        { pubkey: authority, isSigner: true, isWritable: false },
+        { pubkey: vaultPda, isSigner: false, isWritable: true },
+      ];
+      if (flags.signer) {
+        const signer = loadKeypair(flags.signer);
+        await send(ix("set_paused", keys(signer.publicKey), data), signer);
+      } else {
+        // No local key: print it for the Squads multisig that holds the role
+        // (--as guardian when the guardian is itself a Squads vault, e.g. 1-of-N with Ledgers).
+        const cur = await readConfig();
+        const authority = new PublicKey(flags.as === "guardian" ? cur.guardian : cur.admin);
+        await printForMultisig(ix("set_paused", keys(authority), data), authority);
+      }
       return;
     }
     case "propose": {

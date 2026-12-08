@@ -1,0 +1,67 @@
+# Manual, one-time mainnet deploy so nothing has to run on a laptop.
+# Actions → "Deploy prime-vault to mainnet" → Run workflow.
+# Create a GitHub environment named "mainnet" with required reviewers so a second
+# person must approve each run, and add these environment secrets:
+#   DEPLOYER_KEYPAIR_JSON   Solana CLI JSON array of the funded deployer (~1.5 SOL).
+#                           It is the upgrade authority only until step 5 hands it to the multisig.
+#   PROGRAM_KEYPAIR_JSON    keypair whose pubkey equals declare_id! in programs/prime-vault/src/lib.rs
+#   SOLANA_MAINNET_RPC_URL  e.g. a Helius mainnet URL
+name: Deploy prime-vault to mainnet
+
+on:
+  workflow_dispatch:
+    inputs:
+      admin_multisig:
+        description: Squads vault address (config admin + upgrade authority)
+        required: true
+      guardian_pubkey:
+        description: Guardian public key (pause / veto)
+        required: true
+      keeper_pubkey:
+        description: Public key of the engine's SOLANA_KEEPER_SECRET_KEY
+        required: true
+      max_attested_pnl_usd:
+        description: Max realized PnL one keeper attestation may move
+        default: "2000"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: mainnet
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Solana toolchain
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      - name: Write keypairs
+        env:
+          DEPLOYER_KEYPAIR_JSON: ${{ secrets.DEPLOYER_KEYPAIR_JSON }}
+          PROGRAM_KEYPAIR_JSON: ${{ secrets.PROGRAM_KEYPAIR_JSON }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s' "$DEPLOYER_KEYPAIR_JSON" > "$RUNNER_TEMP/keys/deployer.json"
+          printf '%s' "$PROGRAM_KEYPAIR_JSON" > "$RUNNER_TEMP/keys/program.json"
+      - name: Deploy, initialize, hand upgrades to the multisig
+        env:
+          DEPLOYER_KEYPAIR: ${{ runner.temp }}/keys/deployer.json
+          PROGRAM_KEYPAIR: ${{ runner.temp }}/keys/program.json
+          SOLANA_MAINNET_RPC_URL: ${{ secrets.SOLANA_MAINNET_RPC_URL }}
+          ADMIN_MULTISIG: ${{ inputs.admin_multisig }}
+          GUARDIAN_PUBKEY: ${{ inputs.guardian_pubkey }}
+          KEEPER_PUBKEY: ${{ inputs.keeper_pubkey }}
+          MAX_ATTESTED_PNL_USD: ${{ inputs.max_attested_pnl_usd }}
+        run: bash scripts/deploy-mainnet.sh
+      - name: Remove keypairs
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"
