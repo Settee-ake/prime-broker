@@ -10,11 +10,13 @@
     "test": "tsx --test src/*.test.ts"
   },
   "dependencies": {
+    "@privy-io/node": "^0.43.0",
     "@solana/web3.js": "^1.99.0",
     "bs58": "^6.0.0",
     "cors": "^2.8.5",
     "express": "^5.1.0",
     "ioredis": "^6.1.1",
+    "jose": "^6.3.0",
     "pg": "^8.23.1",
     "tweetnacl": "^1.0.3",
     "ws": "^8.18.1"
