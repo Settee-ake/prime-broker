@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { PriceChart } from "./PriceChart";
+import { PrimeCreditPanel, type PrimeCreditSummary } from "./PrimeCreditPanel";
 import { PrimeRiskPanel } from "./PrimeRiskPanel";
 import { usePrimeAuth } from "./PrivyAuth";
 import {
@@ -92,7 +93,8 @@ export default function App() {
   const [account, setAccount] = useState<PrimeAccountState | null>(null);
 
   // Backpack-style workspace tabs
-  const [centerTab, setCenterTab] = useState<"chart" | "funding" | "stress" | "treasury" | "info">("chart");
+  const [centerTab, setCenterTab] = useState<"chart" | "credit" | "funding" | "stress" | "treasury" | "info">("chart");
+  const [primeCredit, setPrimeCredit] = useState<PrimeCreditSummary | null>(null);
   const [bookTab, setBookTab] = useState<"book" | "venues">("book");
   const [drawerTab, setDrawerTab] = useState<"positions" | "balances" | "history" | "pda">("positions");
   const [ticketMode, setTicketMode] = useState<"sor" | "hedge" | "vault">("sor");
@@ -234,6 +236,19 @@ export default function App() {
       .catch(() => {});
     return () => ctrl.abort();
   }, [symbol, side, parsedSize, selectedVenues, activeBook?.updatedAt]);
+
+  useEffect(() => {
+    const q = activeOwner ? `?owner=${encodeURIComponent(activeOwner)}` : "";
+    const loadCredit = () => {
+      fetch(`/api/prime/credit${q}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => d?.credit && setPrimeCredit(d.credit))
+        .catch(() => {});
+    };
+    loadCredit();
+    const id = setInterval(loadCredit, 5000);
+    return () => clearInterval(id);
+  }, [activeOwner, account?.collateralUsd, account?.margin.grossNotionalUsd]);
 
   useEffect(() => {
     if (centerTab !== "stress") return;
@@ -560,9 +575,79 @@ export default function App() {
           </div>
         </header>
 
-        {/* Main Workspace: Left (Ticker + Chart/Book + Bottom Drawer) | Right (Ticket) */}
+        {/* Main Workspace: Left (Prime Hero + Ticker + Chart/Book + Bottom Drawer) | Right (Ticket) */}
         <div className="bp-workspace">
           <div className="bp-left-col">
+            {/* Prime Broker Portfolio Hero Bar */}
+            <div
+              className="bp-card"
+              style={{
+                padding: "8px 14px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                flexWrap: "wrap",
+                background: "linear-gradient(90deg, rgba(0, 194, 120, 0.08) 0%, var(--bg-card) 45%, rgba(76, 148, 255, 0.07) 100%)",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 18, flexWrap: "wrap" }}>
+                <div>
+                  <div className="c-low" style={{ fontSize: 10, letterSpacing: "0.04em", textTransform: "uppercase" }}>
+                    Unified Prime Equity
+                  </div>
+                  <div className="mono" style={{ fontSize: 14, fontWeight: 700 }}>
+                    {account ? fmtUsd(account.margin.equityUsd) : "—"}
+                  </div>
+                </div>
+                <div>
+                  <div className="c-low" style={{ fontSize: 10, letterSpacing: "0.04em", textTransform: "uppercase" }}>
+                    Margin Saved (Netting)
+                  </div>
+                  <div className="mono c-green" style={{ fontSize: 14, fontWeight: 700 }}>
+                    {account ? `${fmtUsd(account.margin.capitalSavedUsd)} (${account.margin.capitalSavedPct.toFixed(1)}%)` : "—"}
+                  </div>
+                </div>
+                <div>
+                  <div className="c-low" style={{ fontSize: 10, letterSpacing: "0.04em", textTransform: "uppercase" }}>
+                    Prime Credit Available
+                  </div>
+                  <div className="mono c-blue" style={{ fontSize: 14, fontWeight: 700 }}>
+                    {primeCredit ? fmtUsd(primeCredit.availableCreditUsd) : "—"}
+                    {primeCredit && primeCredit.borrowedUsdc > 0 && (
+                      <span className="c-low" style={{ fontSize: 10.5, fontWeight: 500, marginLeft: 5 }}>
+                        (Debt {fmtUsd(primeCredit.borrowedUsdc)})
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <div className="c-low" style={{ fontSize: 10, letterSpacing: "0.04em", textTransform: "uppercase" }}>
+                    Collateral Carry
+                  </div>
+                  <div className="mono c-green" style={{ fontSize: 14, fontWeight: 700 }}>
+                    {primeCredit ? `+${primeCredit.blendedCollateralYieldAprPct.toFixed(2)}% APY` : "—"}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  className={`bp-seg-tab ${centerTab === "credit" ? "active" : ""}`}
+                  style={{ color: "var(--green)" }}
+                  onClick={() => setCenterTab("credit")}
+                >
+                  Prime Credit & Collateral
+                </button>
+                <button
+                  className={`bp-seg-tab ${centerTab === "treasury" ? "active" : ""}`}
+                  onClick={() => setCenterTab("treasury")}
+                >
+                  Omnibus & Risk
+                </button>
+              </div>
+            </div>
+
             {/* Market Stats Ribbon */}
             <div className="bp-card bp-ticker-card">
               <button
@@ -654,6 +739,12 @@ export default function App() {
                       onClick={() => setCenterTab("chart")}
                     >
                       Chart
+                    </button>
+                    <button
+                      className={`bp-seg-tab ${centerTab === "credit" ? "active" : ""}`}
+                      onClick={() => setCenterTab("credit")}
+                    >
+                      Prime Credit
                     </button>
                     <button
                       className={`bp-seg-tab ${centerTab === "funding" ? "active" : ""}`}
@@ -882,6 +973,14 @@ export default function App() {
                       </div>
                     )}
                   </div>
+                )}
+
+                {centerTab === "credit" && (
+                  <PrimeCreditPanel
+                    owner={activeOwner}
+                    onAccountUpdated={(acct) => setAccount(acct as PrimeAccountState)}
+                    onNotify={(text) => setToast({ text })}
+                  />
                 )}
 
                 {centerTab === "treasury" && (
