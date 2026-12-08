@@ -59,7 +59,7 @@ const pubkey = (v: string | undefined, name: string) => {
 };
 const num = (v: string | undefined, fallback: number) => (v === undefined ? fallback : Number(v));
 
-function ix(name: string, keys: TransactionInstruction["keys"], payload = Buffer.alloc(0)) {
+function ix(name: string, keys: TransactionInstruction["keys"], payload: Buffer = Buffer.alloc(0)) {
   return new TransactionInstruction({
     programId: PRIME_VAULT_PROGRAM_ID,
     keys,
