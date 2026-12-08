@@ -21,6 +21,18 @@ export const PRIME_VAULT_PROGRAM_ID = new PublicKey(
 export const SOLANA_RPC_URL =
   process.env.SOLANA_RPC_URL ?? "http://127.0.0.1:8899";
 
+export function sanitizeRpcUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    parsed.search = "";
+    return parsed.toString().replace(/\/$/, "");
+  } catch {
+    return url.split("?")[0] ?? url;
+  }
+}
+
+export const SAFE_SOLANA_RPC_URL = sanitizeRpcUrl(SOLANA_RPC_URL);
+
 export const SOLANA_CLUSTER = SOLANA_RPC_URL.includes("devnet")
   ? "devnet"
   : SOLANA_RPC_URL.includes("mainnet")
@@ -147,7 +159,7 @@ export class SolanaPrimeVaultClient {
       keeperPubkey: this.keeper.publicKey.toBase58(),
       marginPda: deriveMarginPda(this.keeper.publicKey)[0].toBase58(),
       cluster: SOLANA_CLUSTER,
-      rpcUrl: SOLANA_RPC_URL,
+      rpcUrl: SAFE_SOLANA_RPC_URL,
       pacificaLiveEnabled: Boolean(
         process.env.PACIFICA_AGENT_PRIVATE_KEY && process.env.PACIFICA_ACCOUNT
       ),
@@ -171,7 +183,7 @@ export class SolanaPrimeVaultClient {
         PRIME_VAULT_PROGRAM_ID
       );
       if (!progInfo || !progInfo.executable) {
-        this.initError = `Program ${PRIME_VAULT_PROGRAM_ID.toBase58()} not deployed on ${SOLANA_RPC_URL}`;
+        this.initError = `Program ${PRIME_VAULT_PROGRAM_ID.toBase58()} not deployed on ${SAFE_SOLANA_RPC_URL}`;
         return;
       }
 
