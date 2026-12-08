@@ -71,20 +71,14 @@ export async function fetchFundingArbScanner(
     return cachedScan.data;
   }
 
-  // Fetch all 3 venues in parallel with 1 bulk request each (super fast, zero rate-limit bursts)
-  const [pacificaRes, phoenixRes, backpackRes] = await Promise.all([
+  // Fetch Pacifica & Backpack in bulk (1 call each) and Phoenix per-market in gentle parallel batches
+  const [pacificaRes, backpackRes] = await Promise.all([
     fetch(`${PACIFICA_API_BASE}/info/prices`, {
       headers: { Accept: "application/json" },
       signal: AbortSignal.timeout(6000),
     })
       .then((r) => (r.ok ? r.json() : { data: [] }))
       .catch(() => ({ data: [] })),
-    fetch(`${PHOENIX_API_BASE}/v1/view/markets`, {
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(6000),
-    })
-      .then((r) => (r.ok ? r.json() : { markets: [] }))
-      .catch(() => ({ markets: [] })),
     fetch(`${BACKPACK_API_BASE}/api/v1/markPrices`, {
       headers: { Accept: "application/json" },
       signal: AbortSignal.timeout(6000),
@@ -93,14 +87,30 @@ export async function fetchFundingArbScanner(
       .catch(() => []),
   ]);
 
+  const phxMap = new Map<string, PhoenixMarketRow>();
+  for (let i = 0; i < symbols.length; i += 6) {
+    const batch = symbols.slice(i, i + 6);
+    await Promise.all(
+      batch.map(async (sym) => {
+        try {
+          const r = await fetch(`${PHOENIX_API_BASE}/v1/view/market/${sym}`, {
+            headers: { Accept: "application/json" },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (r.ok) {
+            const json = (await r.json()) as { market?: PhoenixMarketRow };
+            if (json.market) phxMap.set(sym.toUpperCase(), json.market);
+          }
+        } catch {
+          // ignore per-symbol timeout
+        }
+      })
+    );
+  }
+
   const pacMap = new Map<string, PacificaPriceRow>();
   for (const row of (pacificaRes as { data?: PacificaPriceRow[] }).data ?? []) {
     pacMap.set(row.symbol.toUpperCase(), row);
-  }
-
-  const phxMap = new Map<string, PhoenixMarketRow>();
-  for (const row of (phoenixRes as { markets?: PhoenixMarketRow[] }).markets ?? []) {
-    if (row.symbol) phxMap.set(row.symbol.toUpperCase(), row);
   }
 
   const bpxMap = new Map<string, BackpackMarkPriceRow>();
@@ -119,36 +129,39 @@ export async function fetchFundingArbScanner(
     const phx = phxMap.get(key);
     const pac = pacMap.get(key);
     const bpx = bpxMap.get(key);
-    if (!phx || !pac) continue;
 
-    const phoenixMark = phx.markPrice?.price ?? phx.spotPrice?.price ?? 0;
-    const pacificaMark = Number(pac.mark ?? pac.mid ?? 0);
+    const phoenixMark = phx?.markPrice?.price ?? phx?.spotPrice?.price ?? 0;
+    const pacificaMark = pac ? Number(pac.mark ?? pac.mid ?? 0) : 0;
     const backpackMark = bpx ? Number(bpx.markPrice ?? 0) || null : null;
-    if (!phoenixMark || !pacificaMark) continue;
 
-    const phoenixHourlyPct = Number(phx.currentFundingRatePercentage ?? 0);
+    const phoenixHourlyPct = Number(phx?.currentFundingRatePercentage ?? 0);
     const phoenixAprPct =
-      phx.annualizedFundingRatePercentage !== undefined
+      phx?.annualizedFundingRatePercentage !== undefined
         ? Number(phx.annualizedFundingRatePercentage)
         : phoenixHourlyPct * 24 * 365;
 
     // Pacifica `funding` is a decimal hourly rate
-    const pacificaHourlyPct = Number(pac.funding ?? 0) * 100;
+    const pacificaHourlyPct = pac ? Number(pac.funding ?? 0) * 100 : 0;
     const pacificaAprPct = pacificaHourlyPct * 24 * 365;
 
-    // Backpack `fundingRate` is a decimal 1-hour rate (e.g. 0.0000125 = 0.00125%/hr)
+    // Backpack `fundingRate` is a decimal 1-hour rate
     const backpackHourlyPct = bpx ? Number(bpx.fundingRate ?? 0) * 100 : null;
     const backpackAprPct =
       backpackHourlyPct !== null ? backpackHourlyPct * 24 * 365 : null;
 
-    // Pick the optimal Long (lowest funding) / Short (highest funding) pair across all 3 venues
-    const candidates: Array<{ venue: VenueId; apr: number }> = [
-      { venue: "phoenix", apr: phoenixAprPct },
-      { venue: "pacifica", apr: pacificaAprPct },
-    ];
-    if (backpackAprPct !== null && Number.isFinite(backpackAprPct)) {
+    // Pick the optimal Long (lowest funding) / Short (highest funding) pair across all available venues
+    const candidates: Array<{ venue: VenueId; apr: number }> = [];
+    if (phx && phoenixMark > 0) {
+      candidates.push({ venue: "phoenix", apr: phoenixAprPct });
+    }
+    if (pac && pacificaMark > 0) {
+      candidates.push({ venue: "pacifica", apr: pacificaAprPct });
+    }
+    if (backpackAprPct !== null && Number.isFinite(backpackAprPct) && backpackMark && backpackMark > 0) {
       candidates.push({ venue: "backpack", apr: backpackAprPct });
     }
+    if (candidates.length < 2) continue;
+
     candidates.sort((a, b) => a.apr - b.apr);
     const longVenue = candidates[0].venue;
     const shortVenue = candidates[candidates.length - 1].venue;
@@ -160,14 +173,20 @@ export async function fetchFundingArbScanner(
     const unifiedPrimeRoeAprPct = spreadAprPct / 0.015;
     const capitalEfficiencyMultiplier = 0.2 / 0.015;
 
-    const mid = (phoenixMark + pacificaMark) / 2;
+    const refMark = phoenixMark || pacificaMark || backpackMark || 0;
+    const mid =
+      phoenixMark > 0 && pacificaMark > 0
+        ? (phoenixMark + pacificaMark) / 2
+        : refMark;
     const markSpreadBps =
-      mid > 0 ? ((phoenixMark - pacificaMark) / mid) * 10_000 : 0;
+      phoenixMark > 0 && pacificaMark > 0 && mid > 0
+        ? ((phoenixMark - pacificaMark) / mid) * 10_000
+        : 0;
 
     results.push({
       symbol: sym,
-      phoenixMark,
-      pacificaMark,
+      phoenixMark: phoenixMark || refMark,
+      pacificaMark: pacificaMark || refMark,
       backpackMark,
       markSpreadBps,
       phoenixHourlyPct,
@@ -182,8 +201,8 @@ export async function fetchFundingArbScanner(
       isolatedRoeAprPct,
       unifiedPrimeRoeAprPct,
       capitalEfficiencyMultiplier,
-      pacificaVolume24hUsd: Number(pac.volume_24h ?? 0),
-      phoenixOpenInterestBase: Number(phx.openInterest?.ui ?? 0),
+      pacificaVolume24hUsd: Number(pac?.volume_24h ?? 0),
+      phoenixOpenInterestBase: Number(phx?.openInterest?.ui ?? 0),
       timestampMs: now,
     });
   }
