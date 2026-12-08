@@ -341,10 +341,13 @@ export interface ExecutionReceipt {
     nonce: number;
     agentSigned: boolean;
     network: string;
-    liveMode?: "live_mainnet" | "live_testnet" | "attested_preview" | "simulated_book";
+    liveMode?: "live_mainnet" | "live_testnet" | "paper" | "attested_preview" | "simulated_book" | "failed";
     orderId?: string;
     error?: string;
   };
+  /** "paper" = filled in the Prime ledger only; "live" = sent to venues. */
+  executionMode?: "paper" | "live";
+  venueFills?: Array<{ venue: VenueId; side: Side; baseSize: number; mode: string; orderId?: string }>;
 }
 
 export interface PrimeAccountState {

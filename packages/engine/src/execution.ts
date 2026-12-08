@@ -71,7 +71,7 @@ export interface VenueLegExecutionResult {
   baseSize: number;
   avgPrice: number;
   ok: boolean;
-  mode: "live_mainnet" | "live_testnet" | "attested_preview" | "simulated_book" | "failed";
+  mode: "live_mainnet" | "live_testnet" | "paper" | "attested_preview" | "simulated_book" | "failed";
   orderId?: string;
   attestationHash: string;
   latencyMs: number;
@@ -91,6 +91,8 @@ export interface LegRiskReport {
     baseSize: number;
     unwindPrice: number;
     attestationHash: string;
+    /** Set when a live unwind order was rejected: that leg is still open on the venue. */
+    unwindError?: string;
   }>;
   netResidualDeltaBase: number;
   recoveryLatencyMs: number;
@@ -240,6 +242,28 @@ async function executeSingleVenueLeg(params: {
   symbol: MarketSymbol;
   side: Side;
   simulateFailure?: boolean;
+  mode: "paper" | "live";
+}): Promise<VenueLegExecutionResult> {
+  const result = await executeSingleVenueLegInner(params);
+  // In live mode a leg only counts as filled if the venue confirmed a real order.
+  // Connectors that fall back to a preview (unfunded account, missing keys) are failures here.
+  if (params.mode === "live" && result.ok && !result.mode.startsWith("live_")) {
+    return {
+      ...result,
+      ok: false,
+      mode: "failed",
+      error: result.error ?? `${result.venue} did not confirm a live order (${result.mode})`,
+    };
+  }
+  return result;
+}
+
+async function executeSingleVenueLegInner(params: {
+  leg: RouteLeg;
+  symbol: MarketSymbol;
+  side: Side;
+  simulateFailure?: boolean;
+  mode: "paper" | "live";
 }): Promise<VenueLegExecutionResult> {
   const start = Date.now();
   const { leg, symbol, side, simulateFailure } = params;
@@ -264,6 +288,20 @@ async function executeSingleVenueLeg(params: {
       attestationHash: attHash,
       latencyMs: Date.now() - start,
       error: `${leg.venue} IOC leg rejected (simulated leg-risk fault)`,
+    };
+  }
+
+  if (params.mode === "paper") {
+    return {
+      venue: leg.venue,
+      symbol,
+      side,
+      baseSize: leg.size,
+      avgPrice: leg.avgRawPrice,
+      ok: true,
+      mode: "paper",
+      attestationHash: attHash,
+      latencyMs: Date.now() - start,
     };
   }
 
@@ -325,7 +363,10 @@ export async function executeProtectedLegs(params: {
   maxSlippageBps?: number;
   autoUnwind?: boolean;
   simulateFailureVenue?: VenueId;
+  /** "paper" never touches a venue; "live" sends real orders through venue connectors. */
+  mode?: "paper" | "live";
 }): Promise<ProtectedExecutionOutcome> {
+  const mode = params.mode ?? "paper";
   const maxSlippageBps = params.maxSlippageBps ?? 100;
   const autoUnwind = params.autoUnwind ?? true;
 
@@ -369,6 +410,7 @@ export async function executeProtectedLegs(params: {
         symbol: params.symbol,
         side,
         simulateFailure: params.simulateFailureVenue === leg.venue,
+        mode,
       })
     )
   );
@@ -382,6 +424,21 @@ export async function executeProtectedLegs(params: {
     const unwoundLegs = await Promise.all(
       succeeded.map(async (filled) => {
         const reverseSide: Side = filled.side === "buy" ? "sell" : "buy";
+        // Live legs are really reversed on their venue; paper legs are just reversed in the ledger.
+        let unwindError: string | undefined;
+        if (mode === "live") {
+          const r = await executeSingleVenueLeg({
+            leg: {
+              venue: filled.venue,
+              size: filled.baseSize,
+              avgRawPrice: filled.avgPrice,
+            } as RouteLeg,
+            symbol: filled.symbol,
+            side: reverseSide,
+            mode,
+          });
+          if (!r.ok) unwindError = r.error ?? "unwind order rejected";
+        }
         const unwindHash = makeAttestationHash({
           action: "auto_unwind",
           venue: filled.venue,
@@ -396,6 +453,7 @@ export async function executeProtectedLegs(params: {
           baseSize: filled.baseSize,
           unwindPrice: filled.avgPrice,
           attestationHash: unwindHash,
+          unwindError,
         };
       })
     );
@@ -412,8 +470,13 @@ export async function executeProtectedLegs(params: {
         unwindTriggered: true,
         failedVenues: failed.map((f) => f.venue),
         unwoundLegs,
-        netResidualDeltaBase: 0,
         recoveryLatencyMs: Date.now() - unwindStart,
+        netResidualDeltaBase: Number(
+          unwoundLegs
+            .filter((u) => u.unwindError)
+            .reduce((sum, u) => sum + (u.side === "sell" ? u.baseSize : -u.baseSize), 0)
+            .toFixed(6)
+        ),
       },
     };
   }

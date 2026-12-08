@@ -19,7 +19,8 @@ import {
   resolveCollateralPrice,
   type CollateralAsset,
 } from "./credit.js";
-import { executeProtectedLegs } from "./execution.js";
+import { executeProtectedLegs, type ProtectedExecutionOutcome } from "./execution.js";
+import { resolveExecutionPolicy, routableVenues } from "./executionPolicy.js";
 import { fetchBackpackBook } from "./feeds/backpack.js";
 import { fetchBulletBook } from "./feeds/bullet.js";
 import { fetchGmtradeBook } from "./feeds/gmtrade.js";
@@ -32,6 +33,7 @@ import { fetchMarketKlines, type KlineInterval } from "./feeds/klines.js";
 import { fetchPacificaBook } from "./feeds/pacifica.js";
 import { fetchPhoenixBook } from "./feeds/phoenix.js";
 import { computeMarginSummary, getVenueLeg, netVenueBase, setVenueLeg } from "./margin.js";
+import { ensureCreditFields, marginCollateralUsd, primeCredit, primeMargin } from "./primeAccount.js";
 import { PrimeRiskEngine } from "./risk.js";
 import { computeSmartRoute } from "./router.js";
 import { SolvencyAttestor, type AssetLine } from "./solvency.js";
@@ -40,7 +42,6 @@ import {
   PRIME_VAULT_PROGRAM_ID,
   SolanaPrimeVaultClient,
   deriveMarginPda,
-  executePacificaLeg,
   explorerTxUrl,
 } from "./solanaVault.js";
 import { TOKEN_MAP, TOKEN_REGISTRY } from "./tokens.js";
@@ -93,28 +94,14 @@ function getMarks(): Partial<Record<MarketSymbol, number>> {
   return marks;
 }
 
-function ensureCreditFields(ledger: StoredUserLedger) {
-  if (!ledger.collateralBalances) {
-    ledger.collateralBalances = createDefaultCollateralBalances(ledger.collateralUsd);
-  }
-  ledger.collateralBalances.USDC = Math.max(0, Number(ledger.collateralUsd.toFixed(2)));
-  if (typeof ledger.borrowedUsdc !== "number") {
-    ledger.borrowedUsdc = 0;
-  }
+function pacificaNetwork(): "testnet" | "mainnet" {
+  const endpoint =
+    process.env.PACIFICA_API_BASE ?? process.env.PACIFICA_TESTNET_API ?? "https://test-api.pacifica.fi/api/v1";
+  return endpoint.includes("test-api") ? "testnet" : "mainnet";
 }
 
 function getEffectiveCollateralUsd(ledger: StoredUserLedger, marks: Partial<Record<MarketSymbol, number>>): number {
-  ensureCreditFields(ledger);
-  const credit = computePrimeCreditSummary({
-    balances: ledger.collateralBalances!,
-    borrowedUsdc: ledger.borrowedUsdc!,
-    marks,
-  });
-  // Unified margin = USDC collateral + LTV-weighted non-USDC collateral (JitoSOL/SOL/BTC/ETH)
-  const nonUsdcWeight = credit.assets
-    .filter((a) => a.asset !== "USDC")
-    .reduce((s, a) => s + a.marginWeightUsd, 0);
-  return Number((ledger.collateralUsd + nonUsdcWeight).toFixed(2));
+  return marginCollateralUsd(ledger, marks);
 }
 
 function getAccountSnapshot(ownerRaw?: unknown): PrimeAccountState {
@@ -180,6 +167,63 @@ function applyFillToPosition(
       Math.sign(next) !== Math.sign(prev) ? fillPrice : prevEntry
     );
   }
+}
+
+/**
+ * Sends a set of venue legs through the execution policy (paper by default, live only when
+ * enabled with enforced auth) with slippage breaker + leg-risk auto-unwind. Callers apply
+ * fills to the ledger only when this returns ok.
+ */
+async function sendLegs(
+  symbol: MarketSymbol,
+  legs: Array<{ leg: RouteLeg; side: Side }>,
+  midPrice: number
+): Promise<{ outcome: ProtectedExecutionOutcome; mode: "paper" | "live" }> {
+  const policy = resolveExecutionPolicy();
+  if (policy.mode === "live") {
+    const tooBig = legs.find(({ leg }) => leg.size * leg.avgRawPrice > policy.maxLiveNotionalUsd);
+    if (tooBig) {
+      return {
+        mode: "live",
+        outcome: {
+          ok: false,
+          legs: [],
+          error: `Live order cap: $${(tooBig.leg.size * tooBig.leg.avgRawPrice).toFixed(0)} on ${tooBig.leg.venue} exceeds $${policy.maxLiveNotionalUsd} per leg`,
+          legRisk: {
+            maxSlippageBps: 100,
+            observedSlippageBps: 0,
+            circuitBreakerTripped: false,
+            autoUnwindEnabled: true,
+            unwindTriggered: false,
+            failedVenues: [],
+            unwoundLegs: [],
+            netResidualDeltaBase: 0,
+            recoveryLatencyMs: 0,
+          },
+        },
+      };
+    }
+  }
+  const outcome = await executeProtectedLegs({
+    symbol, legs, midPrice, mode: policy.mode, maxSlippageBps: 100 });
+  if (outcome.legRisk.unwindTriggered || outcome.legRisk.circuitBreakerTripped) {
+    riskEngine.recordLegRiskResult({
+      circuitBreakerTripped: outcome.legRisk.circuitBreakerTripped,
+      unwindTriggered: outcome.legRisk.unwindTriggered,
+      savedNotionalUsd: legs.reduce((s, l) => s + l.leg.size * l.leg.avgRawPrice, 0),
+    });
+  }
+  return { outcome, mode: policy.mode };
+}
+
+function venueFillsOf(outcome: ProtectedExecutionOutcome) {
+  return outcome.legs.map((l) => ({
+    venue: l.venue,
+    side: l.side,
+    baseSize: l.baseSize,
+    mode: l.mode,
+    orderId: l.orderId,
+  }));
 }
 
 const CORE_MARKETS: MarketSymbol[] = ["SOL", "BTC", "ETH"];
@@ -255,6 +299,10 @@ app.get("/api/health", (_req, res) => {
     ),
     solana: solanaVault.status,
     authMode: resolveAuthMode(),
+    execution: (() => {
+      const p = resolveExecutionPolicy();
+      return { mode: p.mode, liveVenues: p.liveVenues, maxLiveNotionalUsd: p.maxLiveNotionalUsd, liveBlockedReason: p.liveBlockedReason };
+    })(),
     updatedAt: Date.now(),
   });
 });
@@ -469,9 +517,13 @@ const handleExecute = async (req: express.Request, res: express.Response) => {
   const symbol = ((req.body?.symbol as string) || "SOL").toUpperCase() as MarketSymbol;
   const side = ((req.body?.side as string) || "buy").toLowerCase() as Side;
   const size = Number(req.body?.size ?? 0);
-  const venues = ((req.body?.venues as VenueId[] | undefined) ?? ALL_VENUES).filter(
-    (v) => ALL_VENUES.includes(v)
+  const venues = routableVenues(
+    resolveExecutionPolicy(),
+    ((req.body?.venues as VenueId[] | undefined) ?? ALL_VENUES).filter((v) => ALL_VENUES.includes(v))
   );
+  if (venues.length === 0) {
+    return res.status(400).json({ error: "None of the selected venues can execute in the current mode" });
+  }
 
   let book = books.get(symbol);
   if (!book && SUPPORTED_MARKETS.includes(symbol)) {
@@ -496,12 +548,7 @@ const handleExecute = async (req: express.Request, res: express.Response) => {
     applyFillToPosition(ledger, symbol, leg.venue, dir * leg.size, leg.avgRawPrice, leg.feeUsd);
   }
 
-  const postMargin = computeMarginSummary(
-    ledger.collateralUsd,
-    ledger.realizedPnlUsd,
-    ledger.positions,
-    getMarks()
-  );
+  const postMargin = primeMargin(ledger, getMarks());
   if (postMargin.freeCollateralUsd < 0) {
     ledger.collateralUsd = prevCollateral;
     ledger.realizedPnlUsd = prevRealized;
@@ -511,36 +558,33 @@ const handleExecute = async (req: express.Request, res: express.Response) => {
     });
   }
 
+  const { outcome, mode } = await sendLegs(
+    symbol,
+    route.legs.map((leg) => ({ leg, side })),
+    book.midPrice
+  );
+  if (!outcome.ok) {
+    ledger.collateralUsd = prevCollateral;
+    ledger.realizedPnlUsd = prevRealized;
+    ledger.positions = prevPositions;
+    return res.status(502).json({ error: outcome.error ?? "Execution failed", legRisk: outcome.legRisk });
+  }
+
   const hasPhoenix = route.legs.some((l) => l.venue === "phoenix");
   const pacLeg = route.legs.find((l) => l.venue === "pacifica");
+  const pacFill = outcome.legs.find((l) => l.venue === "pacifica");
   let solanaTx = undefined;
-  let pacLive = undefined;
-
-  if (pacLeg) {
-    ledger.pacificaNonce += 1;
-    pacLive = await executePacificaLeg({ symbol, side, size: pacLeg.size });
-    try {
-      solanaTx =
-        (await solanaVault.submitAttestPacificaFill({
-          symbol,
-          baseDelta: dir * pacLeg.size,
-          fillPrice: pacLeg.avgRawPrice,
-        })) ?? undefined;
-    } catch (err) {
-      console.warn("[prime-vault] on-chain attest skipped:", err);
-    }
-  } else {
-    const phxLeg = route.legs[0];
-    try {
-      solanaTx =
-        (await solanaVault.submitAttestPacificaFill({
-          symbol,
-          baseDelta: dir * phxLeg.size,
-          fillPrice: phxLeg.avgRawPrice,
-        })) ?? undefined;
-    } catch (err) {
-      console.warn("[prime-vault] on-chain sync skipped:", err);
-    }
+  if (pacLeg) ledger.pacificaNonce += 1;
+  try {
+    const attLeg = pacLeg ?? route.legs[0];
+    solanaTx =
+      (await solanaVault.submitAttestPacificaFill({
+        symbol,
+        baseDelta: dir * attLeg.size,
+        fillPrice: attLeg.avgRawPrice,
+      })) ?? undefined;
+  } catch (err) {
+    console.warn("[prime-vault] on-chain attest skipped:", err);
   }
 
   const receipt: ExecutionReceipt = {
@@ -563,13 +607,13 @@ const handleExecute = async (req: express.Request, res: express.Response) => {
       ? {
           nonce: ledger.pacificaNonce,
           agentSigned: true,
-          network: process.env.PACIFICA_TESTNET_API?.includes("test-api")
-            ? "testnet"
-            : "mainnet",
-          liveMode: pacLive?.mode,
-          orderId: pacLive?.orderId,
+          network: pacificaNetwork(),
+          liveMode: pacFill?.mode,
+          orderId: pacFill?.orderId,
         }
       : undefined,
+    executionMode: mode,
+    venueFills: venueFillsOf(outcome),
   };
 
   ledger.recentReceipts.unshift(receipt);
@@ -606,6 +650,12 @@ app.post("/api/hedge", async (req, res) => {
     return res.status(400).json({ error: "Invalid hedge request or book unavailable" });
   }
 
+  const hedgePolicy = resolveExecutionPolicy();
+  if (routableVenues(hedgePolicy, [longVenue, shortVenue]).length < 2) {
+    return res.status(400).json({
+      error: `Live mode can only hedge across ${hedgePolicy.liveVenues.join(" + ") || "no venues"}`,
+    });
+  }
   const longRoute = computeSmartRoute(book, "buy", size, [longVenue]);
   const shortRoute = computeSmartRoute(book, "sell", size, [shortVenue]);
   if (longRoute.legs.length === 0 || shortRoute.legs.length === 0) {
@@ -621,12 +671,7 @@ app.post("/api/hedge", async (req, res) => {
   applyFillToPosition(ledger, symbol, lLeg.venue, lLeg.size, lLeg.avgRawPrice, lLeg.feeUsd);
   applyFillToPosition(ledger, symbol, sLeg.venue, -sLeg.size, sLeg.avgRawPrice, sLeg.feeUsd);
 
-  const postMargin = computeMarginSummary(
-    ledger.collateralUsd,
-    ledger.realizedPnlUsd,
-    ledger.positions,
-    getMarks()
-  );
+  const postMargin = primeMargin(ledger, getMarks());
   if (postMargin.freeCollateralUsd < 0) {
     ledger.collateralUsd = prevCollateral;
     ledger.realizedPnlUsd = prevRealized;
@@ -634,22 +679,34 @@ app.post("/api/hedge", async (req, res) => {
     return res.status(400).json({ error: "Insufficient unified margin for hedge" });
   }
 
-  ledger.pacificaNonce += 1;
-  const pacLeg = lLeg.venue === "pacifica" ? lLeg : sLeg;
-  const pacDir = lLeg.venue === "pacifica" ? 1 : -1;
-  const pacLive = await executePacificaLeg({
+  const { outcome, mode } = await sendLegs(
     symbol,
-    side: pacDir > 0 ? "buy" : "sell",
-    size: pacLeg.size,
-  });
+    [
+      { leg: lLeg, side: "buy" },
+      { leg: sLeg, side: "sell" },
+    ],
+    book.midPrice
+  );
+  if (!outcome.ok) {
+    ledger.collateralUsd = prevCollateral;
+    ledger.realizedPnlUsd = prevRealized;
+    ledger.positions = prevPositions;
+    return res.status(502).json({ error: outcome.error ?? "Hedge failed", legRisk: outcome.legRisk });
+  }
+
+  const pacLeg = lLeg.venue === "pacifica" ? lLeg : sLeg.venue === "pacifica" ? sLeg : undefined;
+  const pacDir = lLeg.venue === "pacifica" ? 1 : -1;
+  const pacFill = outcome.legs.find((l) => l.venue === "pacifica");
+  if (pacLeg) ledger.pacificaNonce += 1;
 
   let solanaTx = undefined;
   try {
+    const attLeg = pacLeg ?? sLeg;
     solanaTx =
       (await solanaVault.submitAttestPacificaFill({
         symbol,
-        baseDelta: pacDir * pacLeg.size,
-        fillPrice: pacLeg.avgRawPrice,
+        baseDelta: (pacLeg ? pacDir : -1) * attLeg.size,
+        fillPrice: attLeg.avgRawPrice,
       })) ?? undefined;
   } catch (err) {
     console.warn("[prime-vault] on-chain hedge attest skipped:", err);
@@ -669,15 +726,17 @@ app.post("/api/hedge", async (req, res) => {
       pdaAuthoritySeed: "phoenix_authority",
       hawkeyeMarginVerified: true,
     },
-    pacificaAttestation: {
-      nonce: ledger.pacificaNonce,
-      agentSigned: true,
-      network: process.env.PACIFICA_TESTNET_API?.includes("test-api")
-        ? "testnet"
-        : "mainnet",
-      liveMode: pacLive.mode,
-      orderId: pacLive.orderId,
-    },
+    pacificaAttestation: pacLeg
+      ? {
+          nonce: ledger.pacificaNonce,
+          agentSigned: true,
+          network: pacificaNetwork(),
+          liveMode: pacFill?.mode,
+          orderId: pacFill?.orderId,
+        }
+      : undefined,
+    executionMode: mode,
+    venueFills: venueFillsOf(outcome),
   };
 
   ledger.recentReceipts.unshift(receipt);
@@ -711,7 +770,7 @@ app.post("/api/rebalance", async (req, res) => {
     if (!book) continue;
 
     // Pick healthy venue with lowest existing exposure to maximize cross-venue netting
-    const sortedVenues = [...ALL_VENUES]
+    const sortedVenues = routableVenues(resolveExecutionPolicy(), [...ALL_VENUES])
       .filter((v) => book!.venues[v]?.healthy)
       .sort(
         (a, b) => Math.abs(getVenueLeg(pos, a).base) - Math.abs(getVenueLeg(pos, b).base)
@@ -721,12 +780,14 @@ app.post("/api/rebalance", async (req, res) => {
     const route = computeSmartRoute(book, hedgeSide, Math.abs(net), [hedgeVenue]);
     const leg = route.legs[0];
     if (!leg) continue;
+    const sent = await sendLegs(sym, [{ leg, side: hedgeSide }], book.midPrice);
+    if (!sent.outcome.ok) continue;
 
     applyFillToPosition(
       ledger,
       sym,
       hedgeVenue,
-      -net,
+      hedgeSide === "buy" ? leg.size : -leg.size,
       leg.avgRawPrice,
       leg.feeUsd
     );
@@ -791,6 +852,19 @@ app.post("/api/close", async (req, res) => {
   let pacDelta = 0;
   let pacPrice = book.midPrice;
 
+  // Send every closing leg through the execution policy before touching the ledger.
+  const closePlans = ALL_VENUES.map((venue) => {
+    const { base } = getVenueLeg(pos, venue);
+    if (Math.abs(base) <= 1e-9) return null;
+    const closeSide: Side = base > 0 ? "sell" : "buy";
+    const leg = computeSmartRoute(book!, closeSide, Math.abs(base), [venue]).legs[0];
+    return leg ? { leg, side: closeSide } : null;
+  }).filter((x): x is { leg: RouteLeg; side: Side } => x !== null);
+  const closeSent = await sendLegs(symbol, closePlans, book.midPrice);
+  if (!closeSent.outcome.ok) {
+    return res.status(502).json({ error: closeSent.outcome.error ?? "Close failed", legRisk: closeSent.outcome.legRisk });
+  }
+
   for (const venue of ALL_VENUES) {
     const { base } = getVenueLeg(pos, venue);
     if (Math.abs(base) <= 1e-9) continue;
@@ -850,12 +924,7 @@ app.post("/api/stress-test", (req, res) => {
     if (baseMarks[sym]) shockedMarks[sym] = baseMarks[sym]! * mult;
   }
 
-  const unifiedAfter = computeMarginSummary(
-    ledger.collateralUsd,
-    ledger.realizedPnlUsd,
-    ledger.positions,
-    shockedMarks
-  );
+  const unifiedAfter = primeMargin(ledger, shockedMarks);
 
   const halfCollateral = ledger.collateralUsd / 2;
   let phxPnl = 0;
@@ -923,12 +992,7 @@ app.get("/api/prime/credit", (req, res) => {
   ensureCreditFields(ledger);
   const marks = getMarks();
   const snapshot = getAccountSnapshot(owner);
-  const credit = computePrimeCreditSummary({
-    balances: ledger.collateralBalances!,
-    borrowedUsdc: ledger.borrowedUsdc!,
-    marks,
-    usedPerpMarginUsd: snapshot.margin.unifiedInitialMarginUsd,
-  });
+  const credit = primeCredit(ledger, marks);
   res.json({ owner, credit, account: snapshot });
 });
 
@@ -979,12 +1043,7 @@ app.post("/api/prime/collateral", (req, res) => {
   ensureCreditFields(ledger);
   accountStore.save();
   const snapshot = getAccountSnapshot(owner);
-  const credit = computePrimeCreditSummary({
-    balances: ledger.collateralBalances!,
-    borrowedUsdc: ledger.borrowedUsdc!,
-    marks,
-    usedPerpMarginUsd: snapshot.margin.unifiedInitialMarginUsd,
-  });
+  const credit = primeCredit(ledger, marks);
   res.json({ ok: true, owner, asset, action, amount, credit, account: snapshot });
 });
 
@@ -999,12 +1058,7 @@ app.post("/api/prime/borrow", (req, res) => {
   ensureCreditFields(ledger);
   const marks = getMarks();
   const snapBefore = getAccountSnapshot(owner);
-  const creditBefore = computePrimeCreditSummary({
-    balances: ledger.collateralBalances!,
-    borrowedUsdc: ledger.borrowedUsdc!,
-    marks,
-    usedPerpMarginUsd: snapBefore.margin.unifiedInitialMarginUsd,
-  });
+  const creditBefore = primeCredit(ledger, marks);
 
   if (amountUsd > creditBefore.availableCreditUsd) {
     return res.status(400).json({
@@ -1018,12 +1072,7 @@ app.post("/api/prime/borrow", (req, res) => {
   accountStore.save();
 
   const snapshot = getAccountSnapshot(owner);
-  const credit = computePrimeCreditSummary({
-    balances: ledger.collateralBalances!,
-    borrowedUsdc: ledger.borrowedUsdc!,
-    marks,
-    usedPerpMarginUsd: snapshot.margin.unifiedInitialMarginUsd,
-  });
+  const credit = primeCredit(ledger, marks);
   res.json({ ok: true, owner, borrowedAmountUsd: amountUsd, credit, account: snapshot });
 });
 
@@ -1040,10 +1089,9 @@ app.post("/api/prime/repay", (req, res) => {
   if (repayUsd <= 0) {
     return res.status(400).json({ error: "No active Prime Credit debt to repay" });
   }
-  const snapBefore = getAccountSnapshot(owner);
-  if (repayUsd > snapBefore.margin.freeCollateralUsd) {
+  if (repayUsd > ledger.collateralUsd) {
     return res.status(400).json({
-      error: `Repayment exceeds free margin ($${snapBefore.margin.freeCollateralUsd.toFixed(2)})`,
+      error: `Not enough USDC cash to repay ($${ledger.collateralUsd.toFixed(2)})`,
     });
   }
 
@@ -1054,12 +1102,7 @@ app.post("/api/prime/repay", (req, res) => {
 
   const marks = getMarks();
   const snapshot = getAccountSnapshot(owner);
-  const credit = computePrimeCreditSummary({
-    balances: ledger.collateralBalances!,
-    borrowedUsdc: ledger.borrowedUsdc!,
-    marks,
-    usedPerpMarginUsd: snapshot.margin.unifiedInitialMarginUsd,
-  });
+  const credit = primeCredit(ledger, marks);
   res.json({ ok: true, owner, repaidAmountUsd: repayUsd, credit, account: snapshot });
 });
 
@@ -1111,6 +1154,7 @@ app.post("/api/prime/test-leg-risk", async (req, res) => {
   const simulateFailureVenue = (req.body?.simulateFailureVenue as VenueId | undefined) ?? "pacifica";
 
   const outcome = await executeProtectedLegs({
+    mode: "paper",
     symbol,
     midPrice: mid,
     maxSlippageBps,
@@ -1264,10 +1308,15 @@ app.post("/api/vault/submit-tx", async (req, res) => {
 
 function userNetEquityUsd(ledger: StoredUserLedger, marks: Partial<Record<MarketSymbol, number>>): number {
   ensureCreditFields(ledger);
-  const margin = computeMarginSummary(ledger.collateralUsd, ledger.realizedPnlUsd, ledger.positions, marks);
-  // Non-USDC collateral (JitoSOL/SOL/BTC/ETH) is held in kind and owed back in kind; the USDC
-  // liability is cash equity minus any Prime Credit borrow.
-  return Math.max(0, margin.equityUsd - (ledger.borrowedUsdc ?? 0));
+  // Cash USDC + unrealized PnL - Prime Credit debt. Non-USDC collateral is held in kind and owed
+  // back in kind, so it is not part of the USDC liability.
+  const margin = computeMarginSummary(
+    ledger.collateralUsd - (ledger.borrowedUsdc ?? 0),
+    ledger.realizedPnlUsd,
+    ledger.positions,
+    marks
+  );
+  return Math.max(0, margin.equityUsd);
 }
 
 async function runSolvencyEpoch() {
