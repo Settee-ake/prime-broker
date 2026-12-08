@@ -382,8 +382,9 @@ export default function App() {
 
   // Orderbook calculations + Bid/Ask Imbalance Ratio
   const { asksView, bidsView, maxCum, bidPct } = useMemo(() => {
-    const rawAsks = (activeBook?.asks ?? []).slice(0, 10);
-    const rawBids = (activeBook?.bids ?? []).slice(0, 10);
+    // Show the consolidated ladder in price order (the engine sorts by fee-adjusted price for routing).
+    const rawAsks = [...(activeBook?.asks ?? [])].sort((a, b) => a.price - b.price).slice(0, 10);
+    const rawBids = [...(activeBook?.bids ?? [])].sort((a, b) => b.price - a.price).slice(0, 10);
     let askCum = 0;
     const asksWithCum = rawAsks.map((a) => {
       askCum += a.size;
@@ -786,7 +787,7 @@ export default function App() {
                 <div className="bp-stat">
                   <span className="bp-stat-label">Unified Spread</span>
                   <span className="bp-stat-val mono">
-                    {activeBook ? `${activeBook.spreadBps.toFixed(2)} bps` : "—"}
+                    {activeBook ? (activeBook.spreadBps < 0 ? `Crossed ${Math.abs(activeBook.spreadBps).toFixed(1)} bps` : `${activeBook.spreadBps.toFixed(2)} bps`) : "—"}
                   </span>
                 </div>
                 <div className="bp-stat">
@@ -1209,7 +1210,7 @@ export default function App() {
                         )}
                       </span>
                       <span className="c-low" style={{ fontSize: 11 }}>
-                        {activeBook ? `${activeBook.spreadBps.toFixed(2)} bps` : "—"}
+                        {activeBook ? (activeBook.spreadBps < 0 ? `Crossed ${Math.abs(activeBook.spreadBps).toFixed(1)} bps` : `${activeBook.spreadBps.toFixed(2)} bps`) : "—"}
                       </span>
                     </div>
 
