@@ -11,7 +11,7 @@ import { WebSocketServer } from "ws";
 import { AccountStore, type StoredUserLedger } from "./accountStore.js";
 import { verifyPrivyAuthHeader } from "./auth.js";
 import { requireWriteAuth, resolveAuthMode } from "./authMiddleware.js";
-import { mergeUnifiedBook } from "./book.js";
+import { emptyVenueBook, mergeUnifiedBook } from "./book.js";
 import {
   COLLATERAL_ASSETS,
   computePrimeCreditSummary,
@@ -22,12 +22,17 @@ import {
 import { executeProtectedLegs, type ProtectedExecutionOutcome } from "./execution.js";
 import { resolveExecutionPolicy, routableVenues } from "./executionPolicy.js";
 import { fetchBackpackBook } from "./feeds/backpack.js";
+import { fetchBulletBook } from "./feeds/bullet.js";
+import { fetchGmtradeBook } from "./feeds/gmtrade.js";
+import { fetchJupiterBook } from "./feeds/jupiter.js";
+import { venueListsMarket } from "./feeds/listings.js";
+import { fetchVelocityBook } from "./feeds/velocity.js";
 import { fetchFundingArbScanner } from "./feeds/funding.js";
 import { fetchImperialBook } from "./feeds/imperial.js";
 import { fetchMarketKlines, type KlineInterval } from "./feeds/klines.js";
 import { fetchPacificaBook } from "./feeds/pacifica.js";
 import { fetchPhoenixBook } from "./feeds/phoenix.js";
-import { computeMarginSummary } from "./margin.js";
+import { computeMarginSummary, getVenueLeg, netVenueBase, setVenueLeg } from "./margin.js";
 import { ensureCreditFields, marginCollateralUsd, primeCredit, primeMargin } from "./primeAccount.js";
 import { PrimeRiskEngine } from "./risk.js";
 import { computeSmartRoute } from "./router.js";
@@ -51,6 +56,7 @@ import {
   SUPPORTED_MARKETS,
   type UnifiedBook,
   VENUE_TAKER_FEE_BPS,
+  type VenueBookSnapshot,
   type VenueId,
 } from "./types.js";
 
@@ -125,37 +131,6 @@ function getAccountSnapshot(ownerRaw?: unknown): PrimeAccountState {
     recentReceipts: ledger.recentReceipts,
     margin,
   };
-}
-
-function getVenueLeg(
-  pos: CrossVenuePosition,
-  venue: VenueId
-): { base: number; entry: number } {
-  if (venue === "phoenix") return { base: pos.phoenixBase, entry: pos.phoenixEntry };
-  if (venue === "pacifica") return { base: pos.pacificaBase, entry: pos.pacificaEntry };
-  if (venue === "backpack") return { base: pos.backpackBase ?? 0, entry: pos.backpackEntry ?? 0 };
-  return { base: pos.imperialBase ?? 0, entry: pos.imperialEntry ?? 0 };
-}
-
-function setVenueLeg(
-  pos: CrossVenuePosition,
-  venue: VenueId,
-  base: number,
-  entry: number
-) {
-  if (venue === "phoenix") {
-    pos.phoenixBase = base;
-    pos.phoenixEntry = entry;
-  } else if (venue === "pacifica") {
-    pos.pacificaBase = base;
-    pos.pacificaEntry = entry;
-  } else if (venue === "backpack") {
-    pos.backpackBase = base;
-    pos.backpackEntry = entry;
-  } else {
-    pos.imperialBase = base;
-    pos.imperialEntry = entry;
-  }
 }
 
 function applyFillToPosition(
@@ -258,15 +233,34 @@ const SECONDARY_MARKETS: MarketSymbol[] = SUPPORTED_MARKETS.filter(
 let pollCycle = 0;
 
 async function refreshMarket(symbol: MarketSymbol) {
-  const [phoenix, pacifica, backpack, imperial] = await Promise.all([
-    fetchPhoenixBook(symbol, 20),
-    fetchPacificaBook(symbol, 20),
-    fetchBackpackBook(symbol, 20),
-    fetchImperialBook(symbol, 20),
-  ]);
+  // Newer venues are only polled for markets they actually list.
+  const listed = (
+    venue: VenueId,
+    fetcher: (s: MarketSymbol, depth: number) => Promise<VenueBookSnapshot>,
+    depth: number
+  ) =>
+    venueListsMarket(venue, symbol)
+      ? fetcher(symbol, depth)
+      : Promise.resolve(emptyVenueBook(venue, symbol));
+  const [phoenix, pacifica, backpack, imperial, bullet, velocity, jupiter, gmtrade] =
+    await Promise.all([
+      fetchPhoenixBook(symbol, 20),
+      fetchPacificaBook(symbol, 20),
+      fetchBackpackBook(symbol, 20),
+      fetchImperialBook(symbol, 20),
+      listed("bullet", fetchBulletBook, 20),
+      listed("velocity", fetchVelocityBook, 20),
+      listed("jupiter", fetchJupiterBook, 8),
+      listed("gmtrade", fetchGmtradeBook, 8),
+    ]);
   books.set(
     symbol,
-    mergeUnifiedBook(symbol, phoenix, pacifica, backpack, imperial, 32)
+    mergeUnifiedBook(symbol, phoenix, pacifica, backpack, imperial, 32, {
+      bullet,
+      velocity,
+      jupiter,
+      gmtrade,
+    })
   );
 }
 
@@ -300,12 +294,9 @@ app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
     markets: SUPPORTED_MARKETS,
-    venues: {
-      phoenix: sol?.venues.phoenix.healthy ?? false,
-      pacifica: sol?.venues.pacifica.healthy ?? false,
-      backpack: sol?.venues.backpack.healthy ?? false,
-      imperial: sol?.venues.imperial.healthy ?? false,
-    },
+    venues: Object.fromEntries(
+      ALL_VENUES.map((v) => [v, sol?.venues[v]?.healthy ?? false])
+    ),
     solana: solanaVault.status,
     authMode: resolveAuthMode(),
     execution: (() => {
@@ -335,6 +326,9 @@ app.get("/api/markets", (_req, res) => {
       pacificaHealthy: b?.venues.pacifica.healthy ?? false,
       backpackHealthy: b?.venues.backpack.healthy ?? false,
       imperialHealthy: b?.venues.imperial.healthy ?? false,
+      venueHealth: Object.fromEntries(
+        ALL_VENUES.map((v) => [v, b?.venues[v]?.healthy ?? false])
+      ),
       activeVenueCount: activeVenues.length,
       updatedAt: b?.updatedAt ?? 0,
     };
@@ -765,11 +759,7 @@ app.post("/api/rebalance", async (req, res) => {
   for (const sym of SUPPORTED_MARKETS) {
     const pos = ledger.positions[sym];
     if (!pos) continue;
-    const net =
-      pos.phoenixBase +
-      pos.pacificaBase +
-      (pos.backpackBase ?? 0) +
-      (pos.imperialBase ?? 0);
+    const net = netVenueBase(pos);
     if (Math.abs(net) < 1e-6) continue;
 
     let book = books.get(sym);

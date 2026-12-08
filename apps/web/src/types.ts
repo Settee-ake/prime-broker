@@ -1,5 +1,22 @@
-export type VenueId = "phoenix" | "pacifica" | "backpack" | "imperial";
-export const ALL_VENUES: VenueId[] = ["phoenix", "pacifica", "backpack", "imperial"];
+export type VenueId =
+  | "phoenix"
+  | "pacifica"
+  | "backpack"
+  | "imperial"
+  | "bullet"
+  | "velocity"
+  | "jupiter"
+  | "gmtrade";
+export const ALL_VENUES: VenueId[] = [
+  "phoenix",
+  "pacifica",
+  "backpack",
+  "imperial",
+  "bullet",
+  "velocity",
+  "jupiter",
+  "gmtrade",
+];
 
 export const VENUE_LABELS: Record<
   VenueId,
@@ -32,6 +49,34 @@ export const VENUE_LABELS: Record<
     color: "#3B82F6",
     path: "Imperial Armada CLOB",
     logoUrl: "/venues/imperial.png",
+  },
+  bullet: {
+    short: "BLT",
+    name: "Bullet",
+    color: "#F5C542",
+    path: "Bullet Delegate-Key CLOB",
+    logoUrl: "/venues/bullet.svg",
+  },
+  velocity: {
+    short: "VEL",
+    name: "Velocity",
+    color: "#A78BFA",
+    path: "Velocity DLOB + vAMM",
+    logoUrl: "/venues/velocity.svg",
+  },
+  jupiter: {
+    short: "JUP",
+    name: "Jupiter Perps",
+    color: "#22D3EE",
+    path: "JLP Oracle Pool (keeper)",
+    logoUrl: "/venues/jupiter.svg",
+  },
+  gmtrade: {
+    short: "GMT",
+    name: "GMTrade",
+    color: "#6366F1",
+    path: "GMX-Solana Oracle Pool (keeper)",
+    logoUrl: "/venues/gmtrade.svg",
   },
 };
 
@@ -179,7 +224,11 @@ export interface RouteLeg {
     | "solana-pinocchio-cpi"
     | "pacifica-agent-key-omnibus"
     | "backpack-perp-clob"
-    | "imperial-armada-clob";
+    | "imperial-armada-clob"
+    | "bullet-delegate-key-clob"
+    | "velocity-sdk-dlob"
+    | "jupiter-position-request-keeper"
+    | "gmtrade-keeper-order";
 }
 
 export interface VenueComparison {

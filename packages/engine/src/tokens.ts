@@ -1,3 +1,4 @@
+import { VENUE_LISTINGS } from "./feeds/listings.js";
 import type { MarketSymbol, VenueId } from "./types.js";
 
 export type TokenCategory = "L1" | "DeFi" | "AI" | "Meme" | "Payments";
@@ -308,6 +309,14 @@ export const TOKEN_REGISTRY: TokenMetadata[] = [
     iconUrl: "https://assets.coingecko.com/coins/images/50891/small/fart.jpg",
   },
 ];
+
+// Append the newer venues (Bullet, Velocity, Jupiter, GMTrade) wherever they list the market.
+for (const token of TOKEN_REGISTRY) {
+  const extra = (Object.keys(VENUE_LISTINGS) as VenueId[]).filter((v) =>
+    VENUE_LISTINGS[v]?.has(token.symbol)
+  );
+  token.venues = [...token.venues, ...extra];
+}
 
 export const TOKEN_MAP: Record<MarketSymbol, TokenMetadata> = Object.fromEntries(
   TOKEN_REGISTRY.map((t) => [t.symbol, t])

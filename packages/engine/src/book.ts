@@ -34,14 +34,14 @@ export function mergeUnifiedBook(
   pacifica: VenueBookSnapshot,
   backpack: VenueBookSnapshot = emptyVenueBook("backpack", symbol),
   imperial: VenueBookSnapshot = emptyVenueBook("imperial", symbol),
-  maxLevels = 32
+  maxLevels = 32,
+  /** Snapshots for venues beyond the original four (Bullet, Velocity, Jupiter, GMTrade). */
+  extraVenues: Partial<Record<VenueId, VenueBookSnapshot>> = {}
 ): UnifiedBook {
-  const venues: Record<VenueId, VenueBookSnapshot> = {
-    phoenix,
-    pacifica,
-    backpack,
-    imperial,
-  };
+  const venues = Object.fromEntries(
+    ALL_VENUES.map((v) => [v, extraVenues[v] ?? emptyVenueBook(v, symbol)])
+  ) as Record<VenueId, VenueBookSnapshot>;
+  Object.assign(venues, { phoenix, pacifica, backpack, imperial });
 
   // Sort consolidated bids by fee-adjusted effective price descending (best sell fill first)
   const bids: OrderbookLevel[] = ALL_VENUES.flatMap((v) => venues[v].bids)
