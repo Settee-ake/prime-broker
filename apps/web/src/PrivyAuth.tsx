@@ -215,8 +215,6 @@ export function PrimeAuthProvider({ children }: { children: ReactNode }) {
           appearance: {
             theme: "dark",
             accentColor: "#9945FF",
-            logo: `${window.location.origin}/brand/pennysia-logo-dark-mode.svg`,
-            landingHeader: "Sign in to Pennysia Prime",
             walletChainType: "solana-only",
           },
           loginMethods: ["email", "google", "wallet"],
