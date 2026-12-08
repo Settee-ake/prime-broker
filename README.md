@@ -2,6 +2,19 @@
 
 A consumer-ready **Hybrid Prime Broker** on Solana unifying live perpetual orderbook liquidity across **Phoenix Perps (Solana L1 Pinocchio CPI)** and **Pacifica (Ed25519 Agent-Key Omnibus)** under a single unified USDC margin vault.
 
+## Live on Solana devnet
+
+| | |
+| --- | --- |
+| Program (`prime-vault`) | [`BW3FkViJM2rifBsvqREhL9XwHBti2fqaR6BxcLKtJUWQ`](https://explorer.solana.com/address/BW3FkViJM2rifBsvqREhL9XwHBti2fqaR6BxcLKtJUWQ?cluster=devnet) |
+| Deploy transaction | [`3wSEFAfs…iEGA6RiQY`](https://explorer.solana.com/tx/3wSEFAfs5LhECuLYK7u73odMwuLV9e7WweeNemezHHinG74RvvWn53xiEGu47F4WjsXCqhg2vovjQv9iEGA6RiQY?cluster=devnet) |
+| Vault initialized | [`Z6Jc65o4…g4YHhkK`](https://explorer.solana.com/tx/Z6Jc65o4G1HWSTY8398V5RGYbGox96zxZ4F2rw6S4KmDDo1YV8Jf8KzQsHaJTdwVgyy3uGkDhqxVG1apg4YHhkK?cluster=devnet) |
+| Upgrade authority / admin | `Hjcw2fV46LvcFbQdVKEWKMwUWENSNdyENmYavxtJD9Rk` |
+| Keeper | `2VPZgdhC52Ygvn2EkZazsASvZwpzo1p2fjhwjjDGtRXo` |
+| Collateral mint (devnet USDC) | `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU` |
+
+Built and deployed from CI by [`.github/workflows/deploy-devnet.yml`](.github/workflows/deploy-devnet.yml) (devnet build: 60s timelock, devnet USDC). Mainnet launch steps: [docs/MAINNET_LAUNCH.md](docs/MAINNET_LAUNCH.md).
+
 ## Why Solana Prime Broker Wins
 
 | Problem Today | Solana Prime Broker Solution |
