@@ -22,8 +22,18 @@ test("live with auth routes only to venues with live connectors and caps notiona
     PRIME_EXECUTION_MODE: "live",
     PRIME_AUTH_MODE: "enforce",
     PRIME_LIVE_MAX_NOTIONAL_USD: "100",
+    SOLANA_KEEPER_SECRET_KEY: "[1,2,3]",
+    PRIME_VENUE_CAPS_USD: "pacifica:1000",
   });
   assert.equal(p.mode, "live");
   assert.equal(p.maxLiveNotionalUsd, 100);
   assert.deepEqual(routableVenues(p, ["phoenix", "pacifica", "backpack", "imperial"]), ["pacifica"]);
+});
+
+test("live is refused without a keeper key or a venue cap", () => {
+  const base = { ...keys, PRIME_EXECUTION_MODE: "live", PRIME_AUTH_MODE: "enforce" };
+  assert.match(resolveExecutionPolicy(base).liveBlockedReason ?? "", /keeper/);
+  const noCap = resolveExecutionPolicy({ ...base, SOLANA_KEEPER_SECRET_KEY: "[1]" });
+  assert.equal(noCap.mode, "paper");
+  assert.match(noCap.liveBlockedReason ?? "", /PRIME_VENUE_CAPS_USD/);
 });

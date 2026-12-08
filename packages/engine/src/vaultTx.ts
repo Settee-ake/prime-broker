@@ -8,7 +8,10 @@ import {
 } from "@solana/web3.js";
 import { PRIME_VAULT_PROGRAM_ID, deriveMarginPda, deriveVaultPda } from "./solanaVault.js";
 
-const MAINNET_USDC_MINT = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+/** Mainnet USDC by default; set PRIME_USDC_MINT to Circle devnet USDC for a devnet rehearsal. */
+const MAINNET_USDC_MINT = new PublicKey(
+  process.env.PRIME_USDC_MINT ?? "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+);
 const SPL_TOKEN_PROGRAM_ID = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey(
   "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"

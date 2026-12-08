@@ -16,9 +16,14 @@ pub const BPF_LOADER_UPGRADEABLE_ID: [u8; 32] =
 pub const VAULT_SEED: &[u8] = b"prime_vault";
 pub const MARGIN_SEED: &[u8] = b"margin";
 pub const PHOENIX_TRADER_AUTHORITY_SEED: &[u8] = b"phoenix_authority";
-/// Solana Mainnet USDC SPL mint (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`).
+/// USDC SPL mint the vault accepts. Mainnet: `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`.
+/// `--features devnet` builds use Circle's devnet USDC (`4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`).
+#[cfg(not(feature = "devnet"))]
 pub const MAINNET_USDC_MINT: [u8; 32] =
     pinocchio_pubkey::pubkey!("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+#[cfg(feature = "devnet")]
+pub const MAINNET_USDC_MINT: [u8; 32] =
+    pinocchio_pubkey::pubkey!("4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU");
 /// SPL Token Program ID (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`).
 pub const SPL_TOKEN_PROGRAM_ID: [u8; 32] =
     pinocchio_pubkey::pubkey!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
