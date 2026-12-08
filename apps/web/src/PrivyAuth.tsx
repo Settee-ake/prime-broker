@@ -7,6 +7,8 @@ import {
   type ReactNode,
 } from "react";
 import { PrivyProvider, usePrivy } from "@privy-io/react-auth";
+import { useSignTransaction, useWallets } from "@privy-io/react-auth/solana";
+import { signWithStandardWallet, type TxSigner } from "./walletSigner";
 
 interface SolanaWalletProvider {
   isPhantom?: boolean;
@@ -31,6 +33,8 @@ export interface PrimeAuthState {
   userLabel: string | null;
   login: () => Promise<void>;
   logout: () => Promise<void>;
+  /** Signs serialized tx bytes with the user's Solana wallet (Privy embedded or external). */
+  signTransaction: TxSigner | null;
   error: string | null;
 }
 
@@ -42,6 +46,7 @@ const PrimeAuthContext = createContext<PrimeAuthState>({
   userLabel: null,
   login: async () => {},
   logout: async () => {},
+  signTransaction: null,
   error: null,
 });
 
@@ -81,6 +86,8 @@ function useApiAuthHeader(getAccessToken: () => Promise<string | null>, authenti
 function PrivyBridge({ children }: { children: ReactNode }) {
   const { ready, authenticated, user, login, logout, getAccessToken } = usePrivy();
   useApiAuthHeader(getAccessToken, authenticated);
+  const { wallets } = useWallets();
+  const { signTransaction: privySignTransaction } = useSignTransaction();
 
   const solanaWallet = user?.linkedAccounts?.find(
     (a) =>
@@ -112,9 +119,21 @@ function PrivyBridge({ children }: { children: ReactNode }) {
       logout: async () => {
         await logout();
       },
+      signTransaction: walletAddress
+        ? async (txBytes: Uint8Array) => {
+            const wallet = wallets.find((w) => w.address === walletAddress) ?? wallets[0];
+            if (!wallet) return signWithStandardWallet(walletAddress, txBytes);
+            const { signedTransaction } = await privySignTransaction({
+              transaction: txBytes,
+              wallet,
+              chain: "solana:mainnet",
+            });
+            return signedTransaction;
+          }
+        : null,
       error: null,
     }),
-    [ready, authenticated, walletAddress, userLabel, login, logout]
+    [ready, authenticated, walletAddress, userLabel, login, logout, wallets, privySignTransaction]
   );
 
   return (
@@ -170,6 +189,9 @@ function FallbackWalletAuth({ children }: { children: ReactNode }) {
       userLabel,
       login,
       logout,
+      signTransaction: walletAddress
+        ? (txBytes: Uint8Array) => signWithStandardWallet(walletAddress, txBytes)
+        : null,
       error,
     }),
     [walletAddress, userLabel, error]

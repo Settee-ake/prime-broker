@@ -16,6 +16,8 @@ export interface StoredUserLedger {
   pacificaNonce: number;
   positions: ReturnType<typeof createEmptyPositions>;
   recentReceipts: ExecutionReceipt[];
+  /** Signatures of wallet-signed vault txs already applied to this ledger (dedupe). */
+  processedVaultTxs?: string[];
 }
 
 const STATE_FILE =

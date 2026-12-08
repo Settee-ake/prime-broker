@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { VENUE_LABELS, type VenueId } from "./types";
+import { usePrimeAuth } from "./PrivyAuth";
+import { base64ToBytes, bytesToBase64 } from "./walletSigner";
 
 interface VenueTreasuryStatus {
   venue: VenueId;
@@ -68,6 +70,7 @@ interface BuiltVaultTx {
   userUsdcAta: string;
   recentBlockhash: string;
   serializedTxBase64: string;
+  lastValidBlockHeight?: number;
 }
 
 const fmtUsd = (n: number) =>
@@ -82,6 +85,11 @@ export function PrimeRiskPanel(props: {
   const [legTest, setLegTest] = useState<LegRiskTestResult | null>(null);
   const [vaultTx, setVaultTx] = useState<BuiltVaultTx | null>(null);
   const [busy, setBusy] = useState(false);
+  const [vaultAction, setVaultAction] = useState<"deposit" | "withdraw">("deposit");
+  const [vaultAmount, setVaultAmount] = useState(250);
+  const [vaultReceipt, setVaultReceipt] = useState<{ signature: string; explorerUrl: string } | null>(null);
+  const [vaultError, setVaultError] = useState<string | null>(null);
+  const auth = usePrimeAuth();
 
   const refresh = async () => {
     try {
@@ -143,13 +151,46 @@ export function PrimeRiskPanel(props: {
       const res = await fetch("/api/vault/build-tx", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ owner: props.owner, action: "deposit", amountUsd: 250 }),
+        body: JSON.stringify({ owner: props.owner, action: vaultAction, amountUsd: vaultAmount }),
       });
       const data = await res.json();
+      setVaultReceipt(null);
+      setVaultError(data.error ?? null);
       if (data.serializedTxBase64) {
         setVaultTx(data);
-        props.onNotify("Built Mainnet SPL USDC deposit transaction ready for wallet signature");
+        props.onNotify(`Built Mainnet SPL USDC ${vaultAction} transaction ready for wallet signature`);
       }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSignAndSend = async () => {
+    if (!vaultTx) return;
+    if (!auth.signTransaction) {
+      setVaultError("Connect a Solana wallet first");
+      return;
+    }
+    setBusy(true);
+    setVaultError(null);
+    try {
+      const signed = await auth.signTransaction(base64ToBytes(vaultTx.serializedTxBase64));
+      const res = await fetch("/api/vault/submit-tx", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          owner: props.owner,
+          signedTxBase64: bytesToBase64(signed),
+          lastValidBlockHeight: vaultTx.lastValidBlockHeight,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Broadcast failed");
+      setVaultReceipt({ signature: data.signature, explorerUrl: data.explorerUrl });
+      setVaultTx(null);
+      props.onNotify(`Vault ${vaultAction} confirmed on Solana: ${String(data.signature).slice(0, 10)}…`);
+    } catch (err) {
+      setVaultError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -257,13 +298,52 @@ export function PrimeRiskPanel(props: {
         <div style={{ background: "var(--bg-elevated)", border: "1px solid var(--border)", borderRadius: 8, padding: 10 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
             <span style={{ fontWeight: 700, fontSize: 12 }}>Mainnet SPL USDC Vault Tx</span>
-            <button className="bp-seg-tab" style={{ color: "var(--green)" }} disabled={busy} onClick={handleBuildVaultTx}>
-              Build $250 Deposit Tx
-            </button>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <select
+                className="mono"
+                value={vaultAction}
+                onChange={(e) => setVaultAction(e.target.value as "deposit" | "withdraw")}
+                style={{ background: "var(--bg-card)", color: "inherit", border: "1px solid var(--border)", borderRadius: 6, fontSize: 11, padding: "3px 4px" }}
+              >
+                <option value="deposit">Deposit</option>
+                <option value="withdraw">Withdraw</option>
+              </select>
+              <input
+                className="mono"
+                type="number"
+                min={1}
+                value={vaultAmount}
+                onChange={(e) => setVaultAmount(Math.max(1, Number(e.target.value) || 0))}
+                style={{ width: 70, background: "var(--bg-card)", color: "inherit", border: "1px solid var(--border)", borderRadius: 6, fontSize: 11, padding: "3px 4px" }}
+              />
+              <button className="bp-seg-tab" style={{ color: "var(--green)" }} disabled={busy} onClick={handleBuildVaultTx}>
+                Build Tx
+              </button>
+              <button
+                className="bp-seg-tab"
+                style={{ color: "var(--accent, #9945FF)" }}
+                disabled={busy || !vaultTx}
+                onClick={handleSignAndSend}
+                title={auth.signTransaction ? "Sign with your wallet and broadcast" : "Connect a Solana wallet first"}
+              >
+                Sign &amp; Send
+              </button>
+            </div>
           </div>
           <div className="c-low" style={{ fontSize: 11, marginBottom: 6 }}>
-            Constructs real unsigned Solana Mainnet `prime-vault::deposit` transaction with Helius blockhash & USDC ATAs.
+            Builds a real Solana Mainnet `prime-vault::{vaultAction}` transaction (Helius blockhash, USDC ATAs), signs it in your wallet, then broadcasts and credits your Prime ledger once confirmed.
           </div>
+          {vaultError && (
+            <div className="c-red" style={{ fontSize: 11, marginBottom: 6 }}>{vaultError}</div>
+          )}
+          {vaultReceipt && (
+            <div className="mono" style={{ fontSize: 10.5, marginBottom: 6 }}>
+              Confirmed:{" "}
+              <a href={vaultReceipt.explorerUrl} target="_blank" rel="noreferrer">
+                {vaultReceipt.signature.slice(0, 20)}…
+              </a>
+            </div>
+          )}
           {vaultTx && (
             <div className="mono" style={{ fontSize: 10.5, background: "var(--bg-card)", padding: 7, borderRadius: 6, border: "1px solid var(--border)", wordBreak: "break-all" }}>
               <div className="c-green">Blockhash: {vaultTx.recentBlockhash.slice(0, 16)}…</div>

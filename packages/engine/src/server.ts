@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PublicKey } from "@solana/web3.js";
+import { PublicKey, Transaction } from "@solana/web3.js";
 import { WebSocketServer } from "ws";
 
 import { AccountStore, type StoredUserLedger } from "./accountStore.js";
@@ -29,12 +29,13 @@ import { fetchPhoenixBook } from "./feeds/phoenix.js";
 import { computeMarginSummary } from "./margin.js";
 import { PrimeRiskEngine } from "./risk.js";
 import { computeSmartRoute } from "./router.js";
-import { buildVaultCollateralTx } from "./vaultTx.js";
+import { buildVaultCollateralTx, decodeVaultCollateralTx } from "./vaultTx.js";
 import {
   PRIME_VAULT_PROGRAM_ID,
   SolanaPrimeVaultClient,
   deriveMarginPda,
   executePacificaLeg,
+  explorerTxUrl,
 } from "./solanaVault.js";
 import { TOKEN_MAP, TOKEN_REGISTRY } from "./tokens.js";
 import {
@@ -1187,6 +1188,80 @@ app.post("/api/vault/build-tx", async (req, res) => {
     res.status(400).json({
       error: err instanceof Error ? err.message : String(err),
     });
+  }
+});
+
+/**
+ * Broadcasts a wallet-signed prime-vault deposit/withdraw transaction (built by
+ * /api/vault/build-tx and signed in the browser), waits for confirmation and
+ * credits/debits the owner's Prime ledger exactly once per signature.
+ */
+app.post("/api/vault/submit-tx", async (req, res) => {
+  const owner = resolveOwner(req.body?.owner);
+  const raw = typeof req.body?.signedTxBase64 === "string" ? req.body.signedTxBase64 : "";
+  let tx: Transaction;
+  try {
+    tx = Transaction.from(Buffer.from(raw, "base64"));
+  } catch {
+    return res.status(400).json({ error: "signedTxBase64 is not a valid serialized transaction" });
+  }
+  const decoded = decodeVaultCollateralTx(tx);
+  if (!decoded) {
+    return res.status(400).json({ error: "Transaction has no prime-vault deposit/withdraw instruction" });
+  }
+  if (decoded.owner !== owner || tx.feePayer?.toBase58() !== owner) {
+    return res.status(403).json({ error: "Transaction owner/fee payer does not match owner" });
+  }
+  if (!tx.verifySignatures()) {
+    return res.status(400).json({ error: "Transaction is not fully signed" });
+  }
+
+  try {
+    const conn = solanaVault.connection;
+    const signature = await conn.sendRawTransaction(tx.serialize(), {
+      preflightCommitment: "confirmed",
+    });
+    const lastValidBlockHeight =
+      Number(req.body?.lastValidBlockHeight ?? 0) || (await conn.getBlockHeight()) + 150;
+    const conf = await conn.confirmTransaction(
+      { signature, blockhash: tx.recentBlockhash!, lastValidBlockHeight },
+      "confirmed"
+    );
+    if (conf.value.err) {
+      return res
+        .status(400)
+        .json({ error: "Transaction failed on-chain", signature, detail: conf.value.err });
+    }
+
+    const ledger = accountStore.getOrCreate(owner);
+    ledger.processedVaultTxs = ledger.processedVaultTxs ?? [];
+    if (!ledger.processedVaultTxs.includes(signature)) {
+      ledger.processedVaultTxs.unshift(signature);
+      ledger.processedVaultTxs = ledger.processedVaultTxs.slice(0, 200);
+      const sign = decoded.action === "deposit" ? 1 : -1;
+      ledger.collateralUsd = Math.max(0, ledger.collateralUsd + sign * decoded.amountUsd);
+      const slot = (await conn.getSignatureStatus(signature)).value?.slot ?? 0;
+      ledger.recentReceipts.unshift({
+        id: `vault-${signature.slice(0, 12)}`,
+        timestamp: Date.now(),
+        type: decoded.action,
+        summary: `Wallet-signed ${decoded.action} of $${decoded.amountUsd.toLocaleString()} USDC confirmed on-chain`,
+        legs: [],
+        solanaTx: {
+          signature,
+          slot,
+          explorerUrl: explorerTxUrl(signature),
+          programId: PRIME_VAULT_PROGRAM_ID.toBase58(),
+          pda: safeMarginPdaForOwner(owner),
+          cluster: solanaVault.status.cluster,
+        },
+      });
+      ledger.recentReceipts = ledger.recentReceipts.slice(0, 20);
+      accountStore.save();
+    }
+    res.json({ signature, explorerUrl: explorerTxUrl(signature), account: getAccountSnapshot(owner) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 
