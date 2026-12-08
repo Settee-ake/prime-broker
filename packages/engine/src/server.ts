@@ -29,6 +29,7 @@ import { fetchPhoenixBook } from "./feeds/phoenix.js";
 import { computeMarginSummary } from "./margin.js";
 import { PrimeRiskEngine } from "./risk.js";
 import { computeSmartRoute } from "./router.js";
+import { SolvencyAttestor, type AssetLine } from "./solvency.js";
 import { buildVaultCollateralTx, decodeVaultCollateralTx } from "./vaultTx.js";
 import {
   PRIME_VAULT_PROGRAM_ID,
@@ -59,6 +60,8 @@ const books = new Map<MarketSymbol, UnifiedBook>();
 const solanaVault = new SolanaPrimeVaultClient();
 const accountStore = new AccountStore();
 const riskEngine = new PrimeRiskEngine();
+const solvency = new SolvencyAttestor();
+const SOLVENCY_EPOCH_MS = Number(process.env.SOLVENCY_EPOCH_MS ?? 60_000);
 
 function resolveOwner(raw?: unknown): string {
   if (typeof raw === "string" && raw.trim().length >= 32) {
@@ -1265,6 +1268,69 @@ app.post("/api/vault/submit-tx", async (req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Proof-of-Solvency: Merkle commitment of user equities vs. vault + omnibus assets
+// ---------------------------------------------------------------------------
+
+function userNetEquityUsd(ledger: StoredUserLedger, marks: Partial<Record<MarketSymbol, number>>): number {
+  ensureCreditFields(ledger);
+  const margin = computeMarginSummary(ledger.collateralUsd, ledger.realizedPnlUsd, ledger.positions, marks);
+  // Non-USDC collateral (JitoSOL/SOL/BTC/ETH) is held in kind and owed back in kind; the USDC
+  // liability is cash equity minus any Prime Credit borrow.
+  return Math.max(0, margin.equityUsd - (ledger.borrowedUsdc ?? 0));
+}
+
+async function runSolvencyEpoch() {
+  const marks = getMarks();
+  const ledgers = accountStore.getAllLedgers();
+  const users = ledgers.map((l) => ({ owner: l.owner, equityUsd: userNetEquityUsd(l, marks) }));
+  const treasury = riskEngine.getTreasurySnapshot(ledgers, marks);
+  const risk = riskEngine.getRiskSnapshot(ledgers, marks);
+
+  const onchainVaultUsdc = await solanaVault.readVaultUsdcBalance();
+  const ledgerUsdc = ledgers.reduce((s, l) => s + Math.max(0, l.collateralUsd), 0);
+  const assets: AssetLine[] = [
+    onchainVaultUsdc !== null
+      ? { label: "Prime Vault USDC (on-chain ATA)", usd: onchainVaultUsdc, source: "onchain" }
+      : { label: "Prime Vault USDC (ledger, RPC offline)", usd: Number(ledgerUsdc.toFixed(2)), source: "engine" },
+    { label: "Omnibus venue balances", usd: treasury.totalOmnibusCollateralUsd, source: "engine" },
+    { label: "Insurance fund", usd: risk.insuranceFundUsd, source: "engine" },
+  ];
+  const epoch = solvency.computeEpoch(users, assets);
+
+  if (process.env.SOLVENCY_ONCHAIN_MEMO === "1") {
+    try {
+      const att = await solanaVault.publishMemo(
+        `prime-solvency:v1:${epoch.epoch}:${epoch.merkleRoot}:${epoch.totalLiabilitiesUsd}:${epoch.totalAssetsUsd}`
+      );
+      if (att) solvency.attachOnchainAttestation(epoch.epoch, att);
+    } catch (err) {
+      console.warn("[solvency] memo attestation failed:", err instanceof Error ? err.message : err);
+    }
+  }
+  return epoch;
+}
+
+app.get("/api/solvency", (_req, res) => {
+  res.json({
+    latest: solvency.latest(),
+    history: solvency.list().slice(0, 24),
+    epochIntervalMs: SOLVENCY_EPOCH_MS,
+    hashing: {
+      leaf: 'sha256(0x00 || "<epoch>:<owner>:<equityE6>")',
+      node: "sha256(0x01 || min(a,b) || max(a,b))",
+    },
+  });
+});
+
+app.get("/api/solvency/proof", (req, res) => {
+  const owner = resolveOwner(req.query.owner);
+  const epochNo = req.query.epoch ? Number(req.query.epoch) : undefined;
+  const proof = solvency.proof(owner, epochNo);
+  if (!proof) return res.status(404).json({ error: "No balance for this owner in that epoch yet" });
+  res.json(proof);
+});
+
 // Serve production frontend bundle directly from the same origin when built
 const __serverDir = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIST_DIR = path.resolve(__serverDir, "../../../apps/web/dist");
@@ -1326,6 +1392,10 @@ async function start() {
   }
 
   await refreshAllBooks(false);
+  await runSolvencyEpoch().catch((err) => console.warn("[solvency] epoch failed:", err));
+  setInterval(() => {
+    runSolvencyEpoch().catch((err) => console.warn("[solvency] epoch failed:", err));
+  }, SOLVENCY_EPOCH_MS);
   setInterval(async () => {
     await refreshAllBooks(false);
     broadcastTick();

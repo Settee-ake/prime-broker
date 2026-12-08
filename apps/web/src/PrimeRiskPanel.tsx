@@ -296,8 +296,8 @@ export function PrimeRiskPanel(props: {
         </div>
 
         <div style={{ background: "var(--bg-elevated)", border: "1px solid var(--border)", borderRadius: 8, padding: 10 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-            <span style={{ fontWeight: 700, fontSize: 12 }}>Mainnet SPL USDC Vault Tx</span>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>
+            <span style={{ fontWeight: 700, fontSize: 12, whiteSpace: "nowrap" }}>Mainnet SPL USDC Vault Tx</span>
             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
               <select
                 className="mono"

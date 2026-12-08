@@ -166,6 +166,43 @@ export class SolanaPrimeVaultClient {
     };
   }
 
+  /** Reads the vault PDA's USDC ATA balance on-chain (null if unavailable). */
+  async readVaultUsdcBalance(): Promise<number | null> {
+    if (!this.ready) return null;
+    try {
+      const mint = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+      const ata = PublicKey.findProgramAddressSync(
+        [
+          this.vaultPda.toBuffer(),
+          new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA").toBuffer(),
+          mint.toBuffer(),
+        ],
+        new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL")
+      )[0];
+      const bal = await this.connection.getTokenAccountBalance(ata, "confirmed");
+      return Number(bal.value.uiAmount ?? 0);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Publishes a short text attestation via the SPL Memo program, signed by the keeper. */
+  async publishMemo(text: string): Promise<{ signature: string; explorerUrl: string } | null> {
+    if (!this.ready) return null;
+    const ix = new TransactionInstruction({
+      programId: new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"),
+      keys: [{ pubkey: this.keeper.publicKey, isSigner: true, isWritable: false }],
+      data: Buffer.from(text, "utf8"),
+    });
+    const signature = await sendAndConfirmTransaction(
+      this.connection,
+      new Transaction().add(ix),
+      [this.keeper],
+      { commitment: "confirmed" }
+    );
+    return { signature, explorerUrl: explorerTxUrl(signature) };
+  }
+
   async bootstrap(): Promise<void> {
     try {
       // Ensure keeper has SOL on localnet
