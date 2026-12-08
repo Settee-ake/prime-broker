@@ -3,7 +3,9 @@ import { PriceChart } from "./PriceChart";
 import { PrimeCreditPanel, type PrimeCreditSummary } from "./PrimeCreditPanel";
 import { PrimeRiskPanel } from "./PrimeRiskPanel";
 import { SolvencyPanel } from "./SolvencyPanel";
+import { AccountMenu } from "./AccountMenu";
 import { usePrimeAuth } from "./PrivyAuth";
+import { fetchWalletBalances, signAndSubmitVaultTx, type WalletBalances } from "./vaultFlow";
 import {
   ALL_VENUES,
   VENUE_LABELS,
@@ -138,7 +140,7 @@ export default function App() {
       pending: { eta: number } | null;
     } | null;
   } | null>(null);
-  const [health, setHealth] = useState<{ execution?: { mode?: string } } | null>(null);
+  const [health, setHealth] = useState<{ authMode?: "enforce" | "demo"; execution?: { mode?: string } } | null>(null);
   const [drawerTab, setDrawerTab] = useState<"positions" | "balances" | "history" | "pda">("positions");
   const [ticketMode, setTicketMode] = useState<"sor" | "hedge" | "vault">("sor");
 
@@ -174,6 +176,48 @@ export default function App() {
   const obSeqRef = useRef(0);
 
   const activeOwner = auth.walletAddress ?? undefined;
+  const [walletBalances, setWalletBalances] = useState<WalletBalances | null>(null);
+
+  // Wallet balances for the funding / on-chain deposit flow in the Vault ticket.
+  useEffect(() => {
+    if (ticketMode !== "vault" || !auth.walletAddress) {
+      setWalletBalances(null);
+      return;
+    }
+    const ctrl = new AbortController();
+    const load = () => fetchWalletBalances(auth.walletAddress!, ctrl.signal).then(setWalletBalances).catch(() => {});
+    load();
+    const id = setInterval(load, 15_000);
+    return () => {
+      ctrl.abort();
+      clearInterval(id);
+    };
+  }, [ticketMode, auth.walletAddress]);
+
+  async function walletVaultTx(action: "deposit" | "withdraw") {
+    if (!auth.walletAddress || !auth.signTransaction) {
+      void auth.login();
+      return;
+    }
+    const amountUsd = Number(vaultAmount) || 0;
+    if (amountUsd <= 0) {
+      setErrorMsg("Enter a USDC amount");
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const out = await signAndSubmitVaultTx({ owner: auth.walletAddress, action, amountUsd, sign: auth.signTransaction });
+      if (out.account) setAccount(out.account as PrimeAccountState);
+      setToast({ text: `Vault ${action} of ${amountUsd.toLocaleString()} USDC confirmed on Solana`, explorerUrl: out.explorerUrl, sig: out.signature });
+      setTimeout(() => setToast(null), 6000);
+      fetchWalletBalances(auth.walletAddress).then(setWalletBalances).catch(() => {});
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
   const activeBook = books[symbol] ?? null;
   const parsedSize = Number(sizeInput) || 0;
 
@@ -422,6 +466,15 @@ export default function App() {
   }, [centerTab, shockPct, account?.margin.grossNotionalUsd, activeOwner]);
 
   async function postJson(path: string, body: Record<string, unknown>) {
+    // Seamless onboarding: acting while signed out opens Privy sign-up instead of failing.
+    if (auth.privyConfigured && !auth.authenticated && health?.authMode === "enforce") {
+      void auth.login();
+      return;
+    }
+    if (auth.authenticated && !auth.walletAddress) {
+      setErrorMsg("Your Solana wallet is still being created. Try again in a moment.");
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -431,7 +484,10 @@ export default function App() {
         body: JSON.stringify({ ...body, owner: activeOwner }),
       });
       const data = await res.json();
-      if (!res.ok) {
+      if (res.status === 401 && auth.privyConfigured) {
+        void auth.login();
+        setErrorMsg("Sign in to trade with your own account.");
+      } else if (!res.ok) {
         setErrorMsg(data.error ?? "Request failed");
       } else {
         const nextAcct: PrimeAccountState = data.account ?? data;
@@ -638,23 +694,24 @@ export default function App() {
               {theme === "dark" ? "☀" : "☾"}
             </button>
 
-            {auth.authenticated ? (
-              <button className="bp-pill-secondary mono" onClick={auth.logout}>
-                <span className="bp-dot green" />
-                {auth.userLabel ?? shortAddr(auth.walletAddress)}
-              </button>
-            ) : (
-              <>
-                <button className="bp-pill-secondary" onClick={auth.login}>
-                  Log in
-                </button>
-                <button className="bp-pill-primary" onClick={auth.login}>
-                  {auth.privyConfigured ? "Sign up with Privy" : "Connect Wallet"}
-                </button>
-              </>
-            )}
+            <AccountMenu
+              onDeposit={() => setTicketMode("vault")}
+              onNotify={(text) => {
+                setToast({ text });
+                setTimeout(() => setToast(null), 5000);
+              }}
+            />
           </div>
         </header>
+
+        {auth.error && (
+          <div className="bp-auth-banner">
+            <span>{auth.error}</span>
+            <button className="bp-link-btn" onClick={auth.clearError}>
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* Main Workspace: Left (Prime Hero + Ticker + Chart/Book + Bottom Drawer) | Right (Ticket) */}
         <div className="bp-workspace">
@@ -1716,20 +1773,66 @@ export default function App() {
                     <span className="bp-input-unit">USDC</span>
                   </div>
                 </div>
+                {auth.authenticated && auth.walletAddress ? (
+                  <>
+                    <div className="bp-field-label">
+                      <span>Wallet {auth.walletKind === "embedded" ? "(Privy)" : "(external)"}</span>
+                      <span className="mono c-low" style={{ fontSize: 11 }}>
+                        {walletBalances?.usdc != null ? `${walletBalances.usdc.toLocaleString(undefined, { maximumFractionDigits: 2 })} USDC` : "—"}
+                        {walletBalances?.sol != null ? ` · ${walletBalances.sol.toFixed(4)} SOL` : ""}
+                      </span>
+                    </div>
+                    {walletBalances?.needsSolForFees && (
+                      <div className="c-yellow" style={{ fontSize: 11 }}>
+                        Your wallet needs a little SOL (about 0.01) for network fees.
+                      </div>
+                    )}
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                      <button
+                        className="bp-cta buy"
+                        disabled={busy || !auth.signTransaction}
+                        onClick={() => walletVaultTx("deposit")}
+                        title="Sign with your wallet: moves USDC into the Prime Vault on Solana"
+                      >
+                        {busy ? "Waiting for signature…" : "Deposit from wallet"}
+                      </button>
+                      <button
+                        className="bp-cta secondary"
+                        disabled={busy || !auth.signTransaction}
+                        onClick={() => walletVaultTx("withdraw")}
+                        title="Sign with your wallet: returns USDC from the Prime Vault"
+                      >
+                        Withdraw to wallet
+                      </button>
+                    </div>
+                    {auth.fundWallet && (walletBalances?.usdc ?? 0) < (Number(vaultAmount) || 0) && (
+                      <button className="bp-cta secondary" onClick={() => auth.fundWallet?.(Number(vaultAmount) || undefined)}>
+                        Add USDC to wallet (card or exchange)
+                      </button>
+                    )}
+                    <div className="c-low" style={{ fontSize: 11 }}>Demo balance (no wallet signature)</div>
+                  </>
+                ) : (
+                  auth.privyConfigured && (
+                    <button className="bp-cta buy" onClick={auth.login}>
+                      Sign up to deposit from your own wallet
+                    </button>
+                  )
+                )}
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                   <button
-                    className="bp-cta buy"
+                    className="bp-cta secondary"
                     disabled={busy}
                     onClick={() => postJson("/api/deposit", { amountUsd: Number(vaultAmount) || 5000 })}
                   >
-                    Deposit
+                    Demo deposit
                   </button>
                   <button
                     className="bp-cta secondary"
                     disabled={busy}
                     onClick={() => postJson("/api/withdraw", { amountUsd: Number(vaultAmount) || 1000 })}
                   >
-                    Withdraw
+                    Demo withdraw
                   </button>
                 </div>
                 <button

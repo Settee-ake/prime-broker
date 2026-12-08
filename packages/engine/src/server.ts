@@ -9,8 +9,9 @@ import { PublicKey, Transaction } from "@solana/web3.js";
 import { WebSocketServer, type WebSocket } from "ws";
 
 import { AccountStore, type StoredUserLedger } from "./accountStore.js";
-import { verifyPrivyAuthHeader } from "./auth.js";
-import { requireWriteAuth, resolveAuthMode } from "./authMiddleware.js";
+import { readPrivyConfig, resolvePrivyIdentity, verifyPrivyAuthHeader } from "./auth.js";
+import { identityTokenOf, requireWriteAuth, resolveAuthMode } from "./authMiddleware.js";
+import { createSolanaRpcRelay, readWalletBalances } from "./walletRoutes.js";
 import { emptyVenueBook, mergeUnifiedBook } from "./book.js";
 import {
   COLLATERAL_ASSETS,
@@ -365,7 +366,12 @@ async function refreshAllBooks(forceAll = false) {
 const app = express();
 app.use(cors());
 app.use(express.json());
-app.use(requireWriteAuth());
+app.use(
+  requireWriteAuth({
+    // Map each signed-in Privy user to the engine account of the wallet they act with.
+    onBound: (userId, wallet) => accountStore.linkPrivyWallet(wallet.address, userId, wallet.kind),
+  })
+);
 
 app.get("/api/health", (_req, res) => {
   const sol = books.get("SOL");
@@ -377,6 +383,14 @@ app.get("/api/health", (_req, res) => {
     ),
     solana: solanaVault.status,
     authMode: resolveAuthMode(),
+    privy: (() => {
+      const c = readPrivyConfig();
+      return {
+        configured: Boolean(c.appId),
+        serverWalletLookup: Boolean(c.appId && c.appSecret),
+        pinnedVerificationKey: Boolean(c.verificationKey),
+      };
+    })(),
     execution: (() => {
       const p = resolveExecutionPolicy();
       return { mode: p.mode, liveVenues: p.liveVenues, maxLiveNotionalUsd: p.maxLiveNotionalUsd, liveBlockedReason: p.liveBlockedReason };
@@ -1016,6 +1030,70 @@ app.get("/api/auth/session", async (req, res) => {
   const session = await verifyPrivyAuthHeader(req.headers.authorization);
   res.json({ ...session, authMode: resolveAuthMode() });
 });
+
+/**
+ * Onboarding handshake: verifies the caller's Privy access token, resolves their linked
+ * Solana wallets (identity token or Privy API) and returns the engine account for each.
+ * The embedded wallet is listed first and is the default trading account.
+ */
+app.get("/api/me", async (req, res) => {
+  const session = await verifyPrivyAuthHeader(req.headers.authorization);
+  const authMode = resolveAuthMode();
+  if (!session.authenticated || !session.userId) {
+    return res.status(401).json({ error: "Not signed in", detail: session.error, authMode, privyConfigured: session.privyConfigured });
+  }
+  try {
+    const identity = await resolvePrivyIdentity(session.userId, {
+      identityToken: identityTokenOf(req),
+      fresh: req.query.fresh === "1",
+    });
+    const marks = getMarks();
+    const wallets = (identity?.wallets ?? []).map((w) => {
+      const exists = accountStore.has(w.address);
+      // Record the mapping for accounts that already exist (e.g. created as a guest earlier).
+      if (exists) accountStore.linkPrivyWallet(w.address, session.userId!, w.kind);
+      const ledger = exists ? accountStore.getOrCreate(w.address) : null;
+      return {
+        ...w,
+        marginPda: safeMarginPdaForOwner(w.address),
+        hasAccount: exists,
+        equityUsd: ledger
+          ? computeMarginSummary(getEffectiveCollateralUsd(ledger, marks), ledger.realizedPnlUsd, ledger.positions, marks).equityUsd
+          : null,
+      };
+    });
+    res.json({
+      userId: session.userId,
+      email: identity?.email ?? null,
+      authMode,
+      walletSource: identity?.source ?? null,
+      walletsVerified: Boolean(identity),
+      wallets,
+      primaryWallet: wallets[0]?.address ?? null,
+    });
+  } catch (err) {
+    res.status(503).json({
+      error: "Could not load your Privy profile",
+      detail: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
+/** SOL (fees) and USDC (collateral) balances of a wallet, for the funding/deposit flow. */
+app.get("/api/wallet/balances", async (req, res) => {
+  const owner = typeof req.query.owner === "string" ? req.query.owner.trim() : "";
+  try {
+    res.json(await readWalletBalances(solanaVault.connection, owner));
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+/**
+ * Read-mostly JSON-RPC relay so the browser (Privy embedded wallet UI, @solana/kit) can use
+ * the engine's RPC without exposing the Helius key. Only allow-listed methods pass.
+ */
+app.post("/api/solana-rpc", createSolanaRpcRelay(() => process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com"));
 
 app.get("/api/prime/credit", (req, res) => {
   const owner = resolveOwner(req.query.owner);

@@ -37,7 +37,9 @@ services:
         sync: false
       - key: VITE_PRIVY_APP_ID   # also passed as a Docker build arg
         sync: false
-      - key: PRIVY_APP_SECRET
+      - key: PRIVY_APP_SECRET   # server-side wallet lookup (Privy dashboard > App settings > Basics)
+        sync: false
+      - key: PRIVY_VERIFICATION_KEY   # optional: pins the JWT verification key (no JWKS fetch)
         sync: false
       - key: PACIFICA_ACCOUNT
         sync: false
