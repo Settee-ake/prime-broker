@@ -67,6 +67,10 @@ export class AccountStore {
     }
   }
 
+  getAllLedgers(): StoredUserLedger[] {
+    return Array.from(this.accounts.values());
+  }
+
   getOrCreate(owner: string, initialCollateralUsd = 10_000): StoredUserLedger {
     const key = owner.trim();
     let ledger = this.accounts.get(key);

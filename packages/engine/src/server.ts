@@ -9,7 +9,9 @@ import { PublicKey } from "@solana/web3.js";
 import { WebSocketServer } from "ws";
 
 import { AccountStore, type StoredUserLedger } from "./accountStore.js";
+import { verifyPrivyAuthHeader } from "./auth.js";
 import { mergeUnifiedBook } from "./book.js";
+import { executeProtectedLegs } from "./execution.js";
 import { fetchBackpackBook } from "./feeds/backpack.js";
 import { fetchFundingArbScanner } from "./feeds/funding.js";
 import { fetchImperialBook } from "./feeds/imperial.js";
@@ -17,7 +19,9 @@ import { fetchMarketKlines, type KlineInterval } from "./feeds/klines.js";
 import { fetchPacificaBook } from "./feeds/pacifica.js";
 import { fetchPhoenixBook } from "./feeds/phoenix.js";
 import { computeMarginSummary } from "./margin.js";
+import { PrimeRiskEngine } from "./risk.js";
 import { computeSmartRoute } from "./router.js";
+import { buildVaultCollateralTx } from "./vaultTx.js";
 import {
   PRIME_VAULT_PROGRAM_ID,
   SolanaPrimeVaultClient,
@@ -45,6 +49,7 @@ const POLL_INTERVAL_MS = Number(process.env.POLL_INTERVAL_MS ?? 2500);
 const books = new Map<MarketSymbol, UnifiedBook>();
 const solanaVault = new SolanaPrimeVaultClient();
 const accountStore = new AccountStore();
+const riskEngine = new PrimeRiskEngine();
 
 function resolveOwner(raw?: unknown): string {
   if (typeof raw === "string" && raw.trim().length >= 32) {
@@ -873,6 +878,136 @@ app.post("/api/reset", (req, res) => {
   res.json(getAccountSnapshot(owner));
 });
 
+// ---------------------------------------------------------------------------
+// Institutional Prime Broker Risk, Omnibus Treasury, Leg-Risk, Auth & Vault Tx
+// ---------------------------------------------------------------------------
+
+app.get("/api/auth/session", async (req, res) => {
+  const session = await verifyPrivyAuthHeader(req.headers.authorization);
+  res.json(session);
+});
+
+app.get("/api/prime/treasury", (_req, res) => {
+  res.json(riskEngine.getTreasurySnapshot(accountStore.getAllLedgers(), getMarks()));
+});
+
+app.post("/api/prime/rebalance-treasury", (_req, res) => {
+  const result = riskEngine.rebalanceTreasury(accountStore.getAllLedgers(), getMarks());
+  res.json(result);
+});
+
+app.get("/api/prime/risk", (_req, res) => {
+  res.json(riskEngine.getRiskSnapshot(accountStore.getAllLedgers(), getMarks()));
+});
+
+app.post("/api/prime/liquidate", (req, res) => {
+  const owner = typeof req.body?.owner === "string" ? req.body.owner : undefined;
+  const shockPct = Number(req.body?.shockPct ?? 0);
+  const marks = getMarks();
+  if (shockPct !== 0) {
+    const mult = Math.max(0.05, 1 + shockPct / 100);
+    for (const sym of Object.keys(marks) as MarketSymbol[]) {
+      marks[sym] = (marks[sym] ?? 0) * mult;
+    }
+  }
+  const targets = owner
+    ? [accountStore.getOrCreate(resolveOwner(owner))]
+    : accountStore.getAllLedgers();
+  const events = riskEngine.sweepAndLiquidate(
+    targets,
+    marks,
+    () => accountStore.save(),
+    shockPct !== 0 ? "manual_shock_test" : "auto_keeper"
+  );
+  res.json({
+    liquidatedCount: events.length,
+    events,
+    risk: riskEngine.getRiskSnapshot(accountStore.getAllLedgers(), getMarks()),
+  });
+});
+
+app.post("/api/prime/test-leg-risk", async (req, res) => {
+  const symbol = ((req.body?.symbol as string)?.toUpperCase() || "SOL") as MarketSymbol;
+  const book = books.get(symbol);
+  const mid = book?.midPrice ?? 100;
+  const size = Number(req.body?.size ?? 10);
+  const maxSlippageBps = Number(req.body?.maxSlippageBps ?? 50);
+  const simulateFailureVenue = (req.body?.simulateFailureVenue as VenueId | undefined) ?? "pacifica";
+
+  const outcome = await executeProtectedLegs({
+    symbol,
+    midPrice: mid,
+    maxSlippageBps,
+    autoUnwind: true,
+    simulateFailureVenue,
+    legs: [
+      {
+        side: "buy",
+        leg: {
+          venue: "phoenix",
+          side: "buy",
+          size,
+          notionalUsd: size * mid,
+          avgRawPrice: mid * 1.0002,
+          avgEffectivePrice: mid * 1.0004,
+          feeBps: 2,
+          feeUsd: size * mid * 0.0002,
+          sharePct: 50,
+          executionPath: "solana-pinocchio-cpi",
+        },
+      },
+      {
+        side: "sell",
+        leg: {
+          venue: "pacifica",
+          side: "sell",
+          size,
+          notionalUsd: size * mid,
+          avgRawPrice: mid * 0.9998,
+          avgEffectivePrice: mid * 0.9994,
+          feeBps: 4,
+          feeUsd: size * mid * 0.0004,
+          sharePct: 50,
+          executionPath: "pacifica-agent-key-omnibus",
+        },
+      },
+    ],
+  });
+
+  riskEngine.recordLegRiskResult({
+    circuitBreakerTripped: outcome.legRisk.circuitBreakerTripped,
+    unwindTriggered: outcome.legRisk.unwindTriggered,
+    savedNotionalUsd: outcome.legRisk.unwindTriggered ? size * mid : 0,
+  });
+
+  res.json({
+    ...outcome,
+    risk: riskEngine.getRiskSnapshot(accountStore.getAllLedgers(), getMarks()),
+  });
+});
+
+app.post("/api/vault/build-tx", async (req, res) => {
+  try {
+    const owner = resolveOwner(req.body?.owner);
+    const action = req.body?.action === "withdraw" ? "withdraw" : "deposit";
+    const amountUsd = Number(req.body?.amountUsd ?? 100);
+    if (!Number.isFinite(amountUsd) || amountUsd <= 0) {
+      return res.status(400).json({ error: "amountUsd must be > 0" });
+    }
+    const built = await buildVaultCollateralTx({
+      connection: solanaVault.connection,
+      ownerAddress: owner,
+      action,
+      amountUsd,
+    });
+    res.json(built);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
 // Serve production frontend bundle directly from the same origin when built
 const __serverDir = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIST_DIR = path.resolve(__serverDir, "../../../apps/web/dist");
@@ -890,6 +1025,13 @@ const server = createServer(app);
 const wss = new WebSocketServer({ server, path: "/ws" });
 
 function broadcastTick() {
+  // Continuous automated liquidation keeper sweep on every live mark tick
+  riskEngine.sweepAndLiquidate(
+    accountStore.getAllLedgers(),
+    getMarks(),
+    () => accountStore.save(),
+    "auto_keeper"
+  );
   if (wss.clients.size === 0) return;
   const payload = JSON.stringify({
     type: "tick",
