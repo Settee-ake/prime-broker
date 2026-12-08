@@ -1,4 +1,5 @@
-import { createEmptyPositions, computeMarginSummary } from "./margin.js";
+import { createEmptyPositions } from "./margin.js";
+import { primeMargin } from "./primeAccount.js";
 import type { StoredUserLedger } from "./accountStore.js";
 import { ALL_VENUES, type MarketSymbol, type VenueId } from "./types.js";
 
@@ -233,12 +234,7 @@ export class PrimeRiskEngine {
     const events: LiquidationEvent[] = [];
 
     for (const ledger of ledgers) {
-      const margin = computeMarginSummary(
-        ledger.collateralUsd,
-        ledger.realizedPnlUsd,
-        ledger.positions,
-        marks
-      );
+      const margin = primeMargin(ledger, marks);
       if (!margin.isLiquidatable) continue;
 
       const remainingEquity = Math.max(0, margin.equityUsd);
@@ -247,8 +243,17 @@ export class PrimeRiskEngine {
       const insuranceFundCreditUsd = Number((penaltyUsd / 2).toFixed(2));
       const liquidatorBountyUsd = Number((penaltyUsd - insuranceFundCreditUsd).toFixed(2));
 
-      ledger.collateralUsd = Number((remainingEquity - penaltyUsd).toFixed(2));
+      // Close every leg at mark: unrealized PnL settles into USDC cash, then the penalty is paid.
+      // Non-USDC collateral and the Prime Credit debt stay on the books.
+      ledger.collateralUsd = Number((ledger.collateralUsd + margin.unrealizedPnlUsd - penaltyUsd).toFixed(2));
+      ledger.realizedPnlUsd = Number((ledger.realizedPnlUsd + margin.unrealizedPnlUsd).toFixed(2));
       ledger.positions = createEmptyPositions();
+      // Bad debt (equity below zero) is absorbed by the insurance fund.
+      const postEquity = margin.equityUsd - penaltyUsd;
+      if (postEquity < 0) {
+        this.insuranceFundUsd = Number((this.insuranceFundUsd + postEquity).toFixed(2));
+        ledger.collateralUsd = Number((ledger.collateralUsd - postEquity).toFixed(2));
+      }
       this.insuranceFundUsd = Number((this.insuranceFundUsd + insuranceFundCreditUsd).toFixed(2));
       onModified(ledger);
 
@@ -278,12 +283,7 @@ export class PrimeRiskEngine {
   ): PrimeRiskSnapshot {
     let accountsAtRisk = 0;
     for (const ledger of ledgers) {
-      const m = computeMarginSummary(
-        ledger.collateralUsd,
-        ledger.realizedPnlUsd,
-        ledger.positions,
-        marks
-      );
+      const m = primeMargin(ledger, marks);
       const healthRatio =
         m.unifiedMaintenanceMarginUsd > 0 ? m.equityUsd / m.unifiedMaintenanceMarginUsd : 99;
       if (m.grossNotionalUsd > 0 && healthRatio < 1.5) {

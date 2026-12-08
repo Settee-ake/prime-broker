@@ -56,13 +56,23 @@ export function mergeUnifiedBook(
   const bestBid = bids[0] ?? null;
   const bestAsk = asks[0] ?? null;
 
+  // Venues are independent books, so the consolidated top of book can be crossed (one venue's bid
+  // above another's ask). Use the average of each healthy venue's own mid as the reference mid.
+  const venueMids = ALL_VENUES.map((v) => venues[v])
+    .filter((vb) => vb.healthy && vb.bestBid != null && vb.bestAsk != null)
+    .map((vb) => ((vb.bestBid as number) + (vb.bestAsk as number)) / 2);
+  const bestBidRaw = Math.max(...ALL_VENUES.flatMap((v) => venues[v].bids.map((l) => l.price)), -Infinity);
+  const bestAskRaw = Math.min(...ALL_VENUES.flatMap((v) => venues[v].asks.map((l) => l.price)), Infinity);
   const midPrice =
-    bestBid && bestAsk
-      ? (bestBid.price + bestAsk.price) / 2
-      : bestBid?.price ?? bestAsk?.price ?? 0;
+    venueMids.length > 0
+      ? venueMids.reduce((s, m) => s + m, 0) / venueMids.length
+      : bestBid && bestAsk
+        ? (bestBid.price + bestAsk.price) / 2
+        : bestBid?.price ?? bestAsk?.price ?? 0;
 
+  // Signed: negative means the consolidated book is crossed across venues (a raw arb).
   const spreadUsd =
-    bestBid && bestAsk ? Math.max(0, bestAsk.price - bestBid.price) : 0;
+    Number.isFinite(bestBidRaw) && Number.isFinite(bestAskRaw) ? bestAskRaw - bestBidRaw : 0;
   const spreadBps = midPrice > 0 ? (spreadUsd / midPrice) * 10_000 : 0;
 
   // Cross-venue fee-adjusted arb edge: positive if selling at best effective bid beats buying at best effective ask
