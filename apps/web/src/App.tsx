@@ -675,7 +675,7 @@ export default function App() {
                   });
                   setCenterTab("treasury");
                   setToast({
-                    text: "Guided Prime Demo complete: Multi-venue SOR + Delta-Neutral Hedge (92.5% margin saved) + Leg-Risk Auto-Unwind verified",
+                    text: "Prime Demo done: multi-venue SOR order, delta-neutral hedge and leg-risk auto-unwind. Margin saved by netting is shown in your Prime account.",
                   });
                 } finally {
                   setBusy(false);
@@ -1061,7 +1061,7 @@ export default function App() {
                 {centerTab === "info" && (
                   <div className="bp-panel-body animate-in">
                     <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>
-                      Hybrid Prime Vault Architecture (Option B1)
+                      Vault architecture
                     </div>
                     <div className="bp-kv-list mono">
                       <div className="bp-kv">
@@ -1069,8 +1069,8 @@ export default function App() {
                         <span>{account?.programId ?? "—"}</span>
                       </div>
                       <div className="bp-kv">
-                        <span className="bp-kv-k">Phoenix L1 Execution</span>
-                        <span className="c-yellow">Direct Pinocchio CPI (3.5 bps)</span>
+                        <span className="bp-kv-k">Phoenix execution</span>
+                        <span className="c-yellow">Pinocchio CPI in the program (market accounts not wired yet)</span>
                       </div>
                       <div className="bp-kv">
                         <span className="bp-kv-k">Pacifica Execution</span>
@@ -1525,7 +1525,7 @@ export default function App() {
             <div className="bp-kv" style={{ fontSize: 12 }}>
               <span className="bp-kv-k">Available Equity</span>
               <span className="bp-kv-v mono">
-                {account ? fmtUsd(account.margin.freeCollateralUsd) : "$10,000.00"}
+                {account ? fmtUsd(account.margin.freeCollateralUsd) : "—"}
               </span>
             </div>
 
@@ -1734,7 +1734,7 @@ export default function App() {
                   <div className="bp-kv">
                     <span className="bp-kv-k">Capital Freed</span>
                     <span className="c-green" style={{ fontWeight: 700 }}>
-                      {fmtUsd(hedgePreview.saved, 0)} (92.5%)
+                      {fmtUsd(hedgePreview.saved, 0)}{hedgePreview.isolated > 0 ? ` (${((hedgePreview.saved / hedgePreview.isolated) * 100).toFixed(1)}%)` : ""}
                     </span>
                   </div>
                 </div>
@@ -1998,13 +1998,14 @@ export default function App() {
                             {ALL_VENUES.map((v) => {
                               const live = books[t.symbol]?.venues?.[v]?.healthy ?? t.activeVenues.includes(v);
                               return (
-                                <span
+                                <img
                                   key={v}
-                                  className={`bp-venue-tag ${v}`}
-                                  style={{ opacity: live ? 1 : 0.28 }}
-                                >
-                                  {VENUE_LABELS[v].short[0]}
-                                </span>
+                                  src={VENUE_LABELS[v].logoUrl}
+                                  alt={VENUE_LABELS[v].name}
+                                  title={`${VENUE_LABELS[v].name}${live ? "" : " (not listed or offline)"}`}
+                                  className="bp-venue-logo-sm"
+                                  style={{ opacity: live ? 1 : 0.25, filter: live ? undefined : "grayscale(1)" }}
+                                />
                               );
                             })}
                           </div>

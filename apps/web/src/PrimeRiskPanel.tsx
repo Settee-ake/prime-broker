@@ -135,7 +135,7 @@ export function PrimeRiskPanel(props: {
       props.onNotify(
         data.transfers?.length
           ? `Omnibus rebalanced across ${data.transfers.length} venue transfer(s)`
-          : "Omnibus collateral already balanced across all 4 venues"
+          : "Omnibus collateral already balanced across all venues"
       );
     } finally {
       setBusy(false);
