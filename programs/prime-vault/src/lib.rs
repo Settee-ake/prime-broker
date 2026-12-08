@@ -1,4 +1,5 @@
 pub mod error;
+pub mod governance;
 pub mod instructions;
 pub mod margin;
 pub mod state;
@@ -16,9 +17,11 @@ use crate::instructions::{
     attest_venue_fill::{self, AttestVenueFillParams},
     deposit_withdraw::{self, CollateralParams},
     execute_phoenix_cpi::{self, ExecutePhoenixOrderParams},
+    governance::{self as gov_ix, SetPausedParams},
     init_vault::{self, InitVaultParams},
     liquidate::{self, LiquidateParams},
 };
+use crate::state::ConfigProposal;
 
 pinocchio_pubkey::declare_id!("4Xq62F6CTHKGELMntrtNB6wmRVzqVorWb5k1gdRyMr7h");
 
@@ -33,6 +36,10 @@ pub enum PrimeInstruction {
     AttestPacificaFill,
     AttestVenueFill,
     Liquidate,
+    ProposeConfig,
+    ApplyConfig,
+    CancelConfig,
+    SetPaused,
 }
 
 impl PrimeInstruction {
@@ -57,6 +64,18 @@ impl PrimeInstruction {
         }
         if tag == compute_discriminant("global:liquidate") {
             return Some(Self::Liquidate);
+        }
+        if tag == compute_discriminant("global:propose_config") {
+            return Some(Self::ProposeConfig);
+        }
+        if tag == compute_discriminant("global:apply_config") {
+            return Some(Self::ApplyConfig);
+        }
+        if tag == compute_discriminant("global:cancel_config") {
+            return Some(Self::CancelConfig);
+        }
+        if tag == compute_discriminant("global:set_paused") {
+            return Some(Self::SetPaused);
         }
         None
     }
@@ -115,6 +134,18 @@ pub fn process_instruction(
             let params = LiquidateParams::try_from_slice(payload)
                 .map_err(|_| PrimeError::InvalidInstructionData)?;
             liquidate::process(accounts, &params)
+        }
+        PrimeInstruction::ProposeConfig => {
+            let proposal = ConfigProposal::try_from_slice(payload)
+                .map_err(|_| PrimeError::InvalidInstructionData)?;
+            gov_ix::process_propose(accounts, proposal)
+        }
+        PrimeInstruction::ApplyConfig => gov_ix::process_apply(accounts),
+        PrimeInstruction::CancelConfig => gov_ix::process_cancel(accounts),
+        PrimeInstruction::SetPaused => {
+            let params = SetPausedParams::try_from_slice(payload)
+                .map_err(|_| PrimeError::InvalidInstructionData)?;
+            gov_ix::process_set_paused(accounts, &params)
         }
     }
 }

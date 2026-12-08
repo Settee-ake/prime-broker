@@ -2,6 +2,23 @@ import { createEmptyPositions, getVenueLeg } from "./margin.js";
 import { primeMargin } from "./primeAccount.js";
 import type { StoredUserLedger } from "./accountStore.js";
 import { ALL_VENUES, type MarketSymbol, type VenueId } from "./types.js";
+import { VENUE_CUSTODY, resolveVenueCaps, type CustodyProfile } from "./custody.js";
+
+/** System-wide open notional the broker holds at each venue (all clients). */
+export function openNotionalByVenue(
+  ledgers: StoredUserLedger[],
+  marks: Partial<Record<MarketSymbol, number>>
+): Record<VenueId, number> {
+  const out = Object.fromEntries(ALL_VENUES.map((v) => [v, 0])) as Record<VenueId, number>;
+  for (const ledger of ledgers) {
+    for (const [sym, pos] of Object.entries(ledger.positions)) {
+      const mark = marks[sym as MarketSymbol] ?? 0;
+      if (mark <= 0 || !pos) continue;
+      for (const v of ALL_VENUES) out[v] += Math.abs(getVenueLeg(pos, v).base) * mark;
+    }
+  }
+  return out;
+}
 
 export interface VenueTreasuryStatus {
   venue: VenueId;
@@ -12,6 +29,11 @@ export interface VenueTreasuryStatus {
   status: "healthy" | "watch" | "rebalance_needed";
   recommendedDeltaUsd: number;
   liveExecutionConfigured: boolean;
+  /** Max open notional the broker may hold at this venue. */
+  capUsd: number;
+  headroomUsd: number;
+  capUtilizationPct: number;
+  custody: CustodyProfile;
 }
 
 export interface TreasurySnapshot {
@@ -96,20 +118,8 @@ export class PrimeRiskEngine {
     ledgers: StoredUserLedger[],
     marks: Partial<Record<MarketSymbol, number>>
   ): TreasurySnapshot {
-    const venueNotional = Object.fromEntries(ALL_VENUES.map((v) => [v, 0])) as Record<
-      VenueId,
-      number
-    >;
-
-    for (const ledger of ledgers) {
-      for (const [sym, pos] of Object.entries(ledger.positions)) {
-        const mark = marks[sym as MarketSymbol] ?? 0;
-        if (mark <= 0 || !pos) continue;
-        for (const v of ALL_VENUES) {
-          venueNotional[v] += Math.abs(getVenueLeg(pos, v).base) * mark;
-        }
-      }
-    }
+    const venueNotional = openNotionalByVenue(ledgers, marks);
+    const caps = resolveVenueCaps();
 
     const totalOmnibus = ALL_VENUES.reduce((s, v) => s + this.omnibusBalances[v], 0);
     const totalNotional = ALL_VENUES.reduce((s, v) => s + venueNotional[v], 0);
@@ -149,6 +159,11 @@ export class PrimeRiskEngine {
         status,
         recommendedDeltaUsd,
         liveExecutionConfigured,
+        capUsd: caps[venue],
+        headroomUsd: Number(Math.max(0, caps[venue] - openNotionalUsd).toFixed(2)),
+        capUtilizationPct:
+          caps[venue] > 0 ? Number(((openNotionalUsd / caps[venue]) * 100).toFixed(2)) : 0,
+        custody: VENUE_CUSTODY[venue],
       };
     });
 

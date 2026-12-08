@@ -39,9 +39,8 @@ pub fn execute_liquidation_accounting(
     }
 
     // Liquidation penalty on gross notional, capped at remaining positive equity.
-    let raw_penalty = ((summary.gross_notional_e6 as u128)
-        * (config.liquidation_penalty_bps as u128))
-        / 10_000;
+    let raw_penalty =
+        ((summary.gross_notional_e6 as u128) * (config.liquidation_penalty_bps as u128)) / 10_000;
     let remaining_equity = summary.equity_e6.max(0) as u64;
     let penalty_usdc = (raw_penalty as u64).min(remaining_equity);
     let insurance_share = penalty_usdc / 2;
@@ -58,7 +57,9 @@ pub fn execute_liquidation_accounting(
     Ok((insurance_share, liquidator_bounty))
 }
 
-/// Permissionless cross-venue liquidation instruction.
+/// Cross-venue liquidation. Anyone may liquidate against the marks already stored on the
+/// account; only the keeper may supply a fresh mark price (otherwise a caller could pick a
+/// price that makes any account liquidatable).
 /// When equity < unified maintenance margin, flattens all 4-venue exposures and splits
 /// the liquidation penalty 50/50 between the protocol Insurance Fund and the liquidator.
 ///
@@ -96,7 +97,16 @@ pub fn process(accounts: &[AccountInfo], params: &LiquidateParams) -> ProgramRes
         return Err(PrimeError::InvalidPdaSeeds.into());
     }
 
-    execute_liquidation_accounting(&mut config, &mut account, params.market_id, params.mark_price_e6)?;
+    if params.mark_price_e6 > 0 && liquidator.key() != &config.keeper {
+        return Err(PrimeError::UnauthorizedKeeper.into());
+    }
+
+    execute_liquidation_accounting(
+        &mut config,
+        &mut account,
+        params.market_id,
+        params.mark_price_e6,
+    )?;
 
     write_borsh(&config, &mut vault_data)?;
     write_borsh(&account, &mut margin_data)?;
@@ -122,18 +132,25 @@ mod tests {
             liquidation_penalty_bps: 250,
             total_deposits_usdc: 400_000_000,
             insurance_fund_usdc: 0,
+            guardian: [3u8; 32],
+            paused: false,
+            timelock_secs: crate::state::MIN_TIMELOCK_SECS,
+            max_attested_pnl_usdc: 50_000_000_000,
+            pending: None,
         };
         let mut acct = UserMarginAccount::new([9u8; 32]);
         acct.collateral_usdc = 400_000_000; // $400
 
         let pos = acct.get_or_create_market_mut(0).unwrap();
-        pos.apply_venue_fill(VenueCode::Phoenix, 100_000_000, 60_000_000).unwrap();
+        pos.apply_venue_fill(VenueCode::Phoenix, 100_000_000, 60_000_000)
+            .unwrap();
 
         // Healthy at $60 -> liquidation must be rejected
         assert!(execute_liquidation_accounting(&mut cfg, &mut acct, 0, 60_000_000).is_err());
 
         // Drops to $58 -> $200 equity < $290 MM -> liquidation succeeds!
-        let (ins, bounty) = execute_liquidation_accounting(&mut cfg, &mut acct, 0, 58_000_000).unwrap();
+        let (ins, bounty) =
+            execute_liquidation_accounting(&mut cfg, &mut acct, 0, 58_000_000).unwrap();
         assert!(ins > 0 && bounty > 0);
         assert_eq!(cfg.insurance_fund_usdc, ins);
         assert_eq!(acct.positions.iter().filter(|p| p.active).count(), 0);

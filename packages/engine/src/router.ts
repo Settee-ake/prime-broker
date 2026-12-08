@@ -3,6 +3,7 @@ import {
   type OrderbookLevel,
   type RouteLeg,
   type RoutePlan,
+  type SavingsReceipt,
   type Side,
   type UnifiedBook,
   type VenueComparison,
@@ -152,6 +153,8 @@ export function computeSmartRoute(
 
   let savingsVsBestSingleBps = 0;
   let savingsVsBestSingleUsd = 0;
+  let bestSingleVenue: VenueId | null = null;
+  let bestSingleEffectivePrice: number | null = null;
 
   if (fillableSingles.length > 0 && filledSize > 0 && book.midPrice > 0) {
     const bestSingleEff =
@@ -166,6 +169,8 @@ export function computeSmartRoute(
 
     savingsVsBestSingleBps = (priceImprovement / book.midPrice) * 10_000;
     savingsVsBestSingleUsd = priceImprovement * filledSize;
+    bestSingleEffectivePrice = bestSingleEff;
+    bestSingleVenue = fillableSingles.find((s) => s.avgEffectivePrice === bestSingleEff)?.venue ?? null;
   }
 
   return {
@@ -183,5 +188,20 @@ export function computeSmartRoute(
     singleVenue,
     savingsVsBestSingleBps,
     savingsVsBestSingleUsd,
+    bestSingleVenue,
+    bestSingleEffectivePrice,
+  };
+}
+
+/** Summarizes what smart routing saved versus the best single venue for a filled route. */
+export function savingsReceipt(route: RoutePlan): SavingsReceipt {
+  return {
+    routedEffectivePrice: route.avgEffectivePrice,
+    bestSingleVenue: route.bestSingleVenue,
+    bestSingleEffectivePrice: route.bestSingleEffectivePrice,
+    noSingleVenueCouldFill: route.bestSingleVenue === null && route.filledSize > 0,
+    savedBps: route.savingsVsBestSingleBps,
+    savedUsd: route.savingsVsBestSingleUsd,
+    venuesUsed: new Set(route.legs.map((l) => l.venue)).size,
   };
 }

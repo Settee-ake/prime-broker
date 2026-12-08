@@ -23,6 +23,12 @@ services:
         value: paper         # "live" sends real venue orders; only honoured with PRIME_AUTH_MODE=enforce
       - key: PRIME_LIVE_MAX_NOTIONAL_USD
         value: "250"
+      # Max open notional per venue, e.g. "pacifica:5000,backpack:5000". Live mode
+      # refuses any venue without a cap here.
+      - key: PRIME_VENUE_CAPS_USD
+        sync: false
+      - key: SOLANA_RPC_URL     # e.g. https://mainnet.helius-rpc.com/?api-key=...
+        sync: false
       - key: HELIUS_API_KEY
         sync: false
       - key: PRIME_VAULT_PROGRAM_ID

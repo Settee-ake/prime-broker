@@ -9,9 +9,13 @@ use pinocchio::sysvars::rent::Rent;
 use pinocchio::{ProgramResult, msg, seeds};
 
 use crate::error::PrimeError;
-use crate::state::{PHOENIX_TRADER_AUTHORITY_SEED, PrimeVaultConfig, VAULT_SEED};
+use crate::governance::{upgrade_authority_from_program_data, validate_proposal};
+use crate::state::{
+    BPF_LOADER_UPGRADEABLE_ID, ConfigProposal, PHOENIX_TRADER_AUTHORITY_SEED, PrimeVaultConfig,
+    VAULT_SEED,
+};
 
-pub const VAULT_ACCOUNT_SPACE: usize = 256;
+pub const VAULT_ACCOUNT_SPACE: usize = 512;
 pub const MARGIN_ACCOUNT_SPACE: usize = 2048;
 const SYSTEM_PROGRAM_ID: Pubkey = [0u8; 32];
 
@@ -21,6 +25,12 @@ pub struct InitVaultParams {
     pub initial_margin_bps: u16,
     pub maintenance_margin_bps: u16,
     pub hedge_basis_buffer_bps: u16,
+    /// Config admin; use a Squads multisig vault address on mainnet.
+    pub admin: [u8; 32],
+    /// Pause/veto key; a separate hot-ish key or a smaller multisig.
+    pub guardian: [u8; 32],
+    pub timelock_secs: u32,
+    pub max_attested_pnl_usdc: u64,
 }
 
 /// Helper to create a program-owned PDA via System Program `CreateAccount` CPI.
@@ -60,20 +70,48 @@ pub fn create_pda_if_needed(
     )
 }
 
+/// Only the program's upgrade authority can initialize, so nobody can front-run the
+/// first init after deploy and claim the vault. The config admin it sets can (and on
+/// mainnet should) be a different key: a Squads multisig vault.
+///
 /// Accounts:
-/// 0. `[signer, writable]` admin (fee payer)
+/// 0. `[signer, writable]` upgrade authority (fee payer)
 /// 1. `[writable]` vault_config PDA (`[b"prime_vault"]`)
-/// 2. `[]` system_program (optional if vault PDA already exists)
+/// 2. `[]` system_program
+/// 3. `[]` this program's ProgramData account (BPF Upgradeable Loader)
 pub fn process(accounts: &[AccountInfo], params: &InitVaultParams) -> ProgramResult {
-    if accounts.len() < 2 {
+    if accounts.len() < 4 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
     let admin = &accounts[0];
     let vault_config_acc = &accounts[1];
+    let program_data = &accounts[3];
 
     if !admin.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
     }
+    let (expected_program_data, _) =
+        find_program_address(&[&crate::ID], &BPF_LOADER_UPGRADEABLE_ID);
+    if program_data.key() != &expected_program_data
+        || !program_data.is_owned_by(&BPF_LOADER_UPGRADEABLE_ID)
+    {
+        return Err(PrimeError::InvalidProgramId.into());
+    }
+    match upgrade_authority_from_program_data(&program_data.try_borrow_data()?) {
+        Some(authority) if &authority == admin.key() => {}
+        _ => return Err(PrimeError::UnauthorizedAuthority.into()),
+    }
+    validate_proposal(&ConfigProposal {
+        admin: params.admin,
+        keeper: params.keeper,
+        guardian: params.guardian,
+        initial_margin_bps: params.initial_margin_bps,
+        maintenance_margin_bps: params.maintenance_margin_bps,
+        hedge_basis_buffer_bps: params.hedge_basis_buffer_bps,
+        liquidation_penalty_bps: 250,
+        timelock_secs: params.timelock_secs,
+        max_attested_pnl_usdc: params.max_attested_pnl_usdc,
+    })?;
 
     let (expected_vault, vault_bump) = find_program_address(&[VAULT_SEED], &crate::ID);
     if vault_config_acc.key() != &expected_vault {
@@ -81,9 +119,6 @@ pub fn process(accounts: &[AccountInfo], params: &InitVaultParams) -> ProgramRes
     }
 
     if vault_config_acc.lamports() == 0 {
-        if accounts.len() < 3 {
-            return Err(ProgramError::NotEnoughAccountKeys);
-        }
         let bump = [vault_bump];
         let vault_seeds = seeds!(VAULT_SEED, &bump);
         create_pda_if_needed(
@@ -107,7 +142,7 @@ pub fn process(accounts: &[AccountInfo], params: &InitVaultParams) -> ProgramRes
 
     let config = PrimeVaultConfig {
         initialized: true,
-        admin: *admin.key(),
+        admin: params.admin,
         keeper: params.keeper,
         phoenix_authority_bump,
         initial_margin_bps: params.initial_margin_bps,
@@ -116,6 +151,11 @@ pub fn process(accounts: &[AccountInfo], params: &InitVaultParams) -> ProgramRes
         liquidation_penalty_bps: 250,
         total_deposits_usdc: 0,
         insurance_fund_usdc: 0,
+        guardian: params.guardian,
+        paused: false,
+        timelock_secs: params.timelock_secs,
+        max_attested_pnl_usdc: params.max_attested_pnl_usdc,
+        pending: None,
     };
 
     let serialized = borsh::to_vec(&config).map_err(|_| PrimeError::InvalidAccountData)?;

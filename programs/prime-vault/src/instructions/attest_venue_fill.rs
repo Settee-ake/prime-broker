@@ -53,6 +53,8 @@ pub fn process(accounts: &[AccountInfo], params: &AttestVenueFillParams) -> Prog
     if keeper.key() != &config.keeper {
         return Err(PrimeError::UnauthorizedKeeper.into());
     }
+    crate::governance::ensure_not_paused(&config)?;
+    crate::governance::ensure_attestation_within_limit(&config, params.realized_pnl_delta_e6)?;
 
     let mut margin_data = margin_acc.try_borrow_mut_data()?;
     let mut account = UserMarginAccount::deserialize(&mut &margin_data[..])

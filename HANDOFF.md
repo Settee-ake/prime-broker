@@ -49,7 +49,7 @@
 
 ## 4. What's Not Done (Unfinished Todo List)
 
-- [ ] **Fund Mainnet deployer** `Dt9pNKqzETdtiBXsefuKZRSPtL2MBoSjXEgaCffsVgcG` with ~1.1 SOL and run `./scripts/deploy-mainnet.sh` (currently `0.000000 SOL` on Mainnet).
+- [ ] **Mainnet launch**: follow [`docs/MAINNET_LAUNCH.md`](docs/MAINNET_LAUNCH.md) (multisig admin + guardian + keeper keys, ~1.5 SOL deployer, GitHub `mainnet` environment, then the "Deploy prime-vault to mainnet" workflow). Vault governance (timelock, pause, attestation cap), custody caps and live-mode guards are already built.
 - [ ] **Deploy to permanent public HTTPS hosting** — config is done (`Dockerfile`, `render.yaml`, `fly.toml`, see `DEPLOY.md`); needs a Render/Fly account to click deploy.
 - [x] **Connect browser wallet signing** in `apps/web` (Privy `useSignTransaction` / Wallet Standard) → `POST /api/vault/submit-tx`. Goes live as soon as the program is on Mainnet.
 - [ ] **Wire real Phoenix Mainnet CPI market/seat accounts** and fund omnibus USDC on **Pacifica** (`7irhaAGVm21JryxAgfdPfqkWisg8QJJrsh4qZSU2JpXY`) and/or **Backpack** (`BACKPACK_API_KEY` + `BACKPACK_API_SECRET`) to switch fills from `attested_preview` to real matched exchange orders.

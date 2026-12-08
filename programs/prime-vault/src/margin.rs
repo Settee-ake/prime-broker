@@ -29,7 +29,11 @@ pub struct MarginSummary {
     pub is_liquidatable: bool,
 }
 
-fn leg_notional_and_upnl(base_e6: i64, entry_e6: u64, mark: i128) -> Result<(i128, i128), ProgramError> {
+fn leg_notional_and_upnl(
+    base_e6: i64,
+    entry_e6: u64,
+    mark: i128,
+) -> Result<(i128, i128), ProgramError> {
     let base = base_e6 as i128;
     let notional = base
         .checked_mul(mark)
@@ -63,10 +67,14 @@ pub fn compute_margin_summary(
     for pos in account.positions.iter().filter(|p| p.active) {
         let mark = pos.last_mark_e6 as i128;
 
-        let (phx_n, phx_u) = leg_notional_and_upnl(pos.phoenix_base_e6, pos.phoenix_entry_e6, mark)?;
-        let (pac_n, pac_u) = leg_notional_and_upnl(pos.pacifica_base_e6, pos.pacifica_entry_e6, mark)?;
-        let (bpk_n, bpk_u) = leg_notional_and_upnl(pos.backpack_base_e6, pos.backpack_entry_e6, mark)?;
-        let (imp_n, imp_u) = leg_notional_and_upnl(pos.imperial_base_e6, pos.imperial_entry_e6, mark)?;
+        let (phx_n, phx_u) =
+            leg_notional_and_upnl(pos.phoenix_base_e6, pos.phoenix_entry_e6, mark)?;
+        let (pac_n, pac_u) =
+            leg_notional_and_upnl(pos.pacifica_base_e6, pos.pacifica_entry_e6, mark)?;
+        let (bpk_n, bpk_u) =
+            leg_notional_and_upnl(pos.backpack_base_e6, pos.backpack_entry_e6, mark)?;
+        let (imp_n, imp_u) =
+            leg_notional_and_upnl(pos.imperial_base_e6, pos.imperial_entry_e6, mark)?;
 
         total_upnl = total_upnl
             .checked_add(phx_u)
@@ -129,6 +137,11 @@ mod tests {
             liquidation_penalty_bps: 250, // 2.5%
             total_deposits_usdc: 0,
             insurance_fund_usdc: 0,
+            guardian: [3u8; 32],
+            paused: false,
+            timelock_secs: crate::state::MIN_TIMELOCK_SECS,
+            max_attested_pnl_usdc: 50_000_000_000,
+            pending: None,
         }
     }
 
@@ -163,8 +176,10 @@ mod tests {
         acct.collateral_usdc = 5_000_000_000;
 
         let pos = acct.get_or_create_market_mut(5).unwrap(); // JUP-PERP
-        pos.apply_venue_fill(VenueCode::Backpack, 1_000_000_000, 1_000_000).unwrap(); // +1000 @ $1
-        pos.apply_venue_fill(VenueCode::Imperial, -1_000_000_000, 1_000_000).unwrap(); // -1000 @ $1
+        pos.apply_venue_fill(VenueCode::Backpack, 1_000_000_000, 1_000_000)
+            .unwrap(); // +1000 @ $1
+        pos.apply_venue_fill(VenueCode::Imperial, -1_000_000_000, 1_000_000)
+            .unwrap(); // -1000 @ $1
 
         let summary = compute_margin_summary(&cfg, &acct).unwrap();
         assert_eq!(summary.gross_notional_e6, 2_000_000_000); // $2,000
@@ -180,7 +195,8 @@ mod tests {
         let mut acct = UserMarginAccount::new([7u8; 32]);
         for m in 0..MAX_MARKETS {
             let pos = acct.get_or_create_market_mut(m as u16).unwrap();
-            pos.apply_venue_fill(VenueCode::Phoenix, 1_000_000, 10_000_000).unwrap();
+            pos.apply_venue_fill(VenueCode::Phoenix, 1_000_000, 10_000_000)
+                .unwrap();
         }
         assert!(acct.get_or_create_market_mut(99).is_err());
         let encoded = borsh::to_vec(&acct).unwrap();

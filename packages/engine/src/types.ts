@@ -269,6 +269,21 @@ export interface RoutePlan {
   singleVenue: Record<VenueId, VenueComparison>;
   savingsVsBestSingleBps: number;
   savingsVsBestSingleUsd: number;
+  /** Cheapest venue that could have filled the whole order alone (null when none could). */
+  bestSingleVenue: VenueId | null;
+  bestSingleEffectivePrice: number | null;
+}
+
+/** Per-order proof of what smart routing saved versus trading on one venue. */
+export interface SavingsReceipt {
+  routedEffectivePrice: number;
+  bestSingleVenue: VenueId | null;
+  bestSingleEffectivePrice: number | null;
+  /** True when no single venue had enough depth for the full size. */
+  noSingleVenueCouldFill: boolean;
+  savedBps: number;
+  savedUsd: number;
+  venuesUsed: number;
 }
 
 export interface CrossVenuePosition {
@@ -322,6 +337,7 @@ export interface ExecutionReceipt {
   symbol?: MarketSymbol;
   summary: string;
   legs: RouteLeg[];
+  savings?: SavingsReceipt;
   solanaTx?: {
     signature: string;
     slot: number;
