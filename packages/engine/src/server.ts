@@ -7,7 +7,9 @@ import { WebSocketServer } from "ws";
 
 import { AccountStore, type StoredUserLedger } from "./accountStore.js";
 import { mergeUnifiedBook } from "./book.js";
+import { fetchBackpackBook } from "./feeds/backpack.js";
 import { fetchFundingArbScanner } from "./feeds/funding.js";
+import { fetchImperialBook } from "./feeds/imperial.js";
 import { fetchMarketKlines, type KlineInterval } from "./feeds/klines.js";
 import { fetchPacificaBook } from "./feeds/pacifica.js";
 import { fetchPhoenixBook } from "./feeds/phoenix.js";
@@ -19,7 +21,10 @@ import {
   deriveMarginPda,
   executePacificaLeg,
 } from "./solanaVault.js";
+import { TOKEN_MAP, TOKEN_REGISTRY } from "./tokens.js";
 import {
+  ALL_VENUES,
+  type CrossVenuePosition,
   type ExecutionReceipt,
   type MarketSymbol,
   type PrimeAccountState,
@@ -27,6 +32,7 @@ import {
   type Side,
   SUPPORTED_MARKETS,
   type UnifiedBook,
+  VENUE_TAKER_FEE_BPS,
   type VenueId,
 } from "./types.js";
 
@@ -88,6 +94,37 @@ function getAccountSnapshot(ownerRaw?: unknown): PrimeAccountState {
   };
 }
 
+function getVenueLeg(
+  pos: CrossVenuePosition,
+  venue: VenueId
+): { base: number; entry: number } {
+  if (venue === "phoenix") return { base: pos.phoenixBase, entry: pos.phoenixEntry };
+  if (venue === "pacifica") return { base: pos.pacificaBase, entry: pos.pacificaEntry };
+  if (venue === "backpack") return { base: pos.backpackBase ?? 0, entry: pos.backpackEntry ?? 0 };
+  return { base: pos.imperialBase ?? 0, entry: pos.imperialEntry ?? 0 };
+}
+
+function setVenueLeg(
+  pos: CrossVenuePosition,
+  venue: VenueId,
+  base: number,
+  entry: number
+) {
+  if (venue === "phoenix") {
+    pos.phoenixBase = base;
+    pos.phoenixEntry = entry;
+  } else if (venue === "pacifica") {
+    pos.pacificaBase = base;
+    pos.pacificaEntry = entry;
+  } else if (venue === "backpack") {
+    pos.backpackBase = base;
+    pos.backpackEntry = entry;
+  } else {
+    pos.imperialBase = base;
+    pos.imperialEntry = entry;
+  }
+}
+
 function applyFillToPosition(
   ledger: StoredUserLedger,
   symbol: MarketSymbol,
@@ -99,75 +136,67 @@ function applyFillToPosition(
   const pos = accountStore.ensureSymbol(ledger, symbol);
   ledger.collateralUsd -= feeUsd;
 
-  if (venue === "phoenix") {
-    const prev = pos.phoenixBase;
-    const next = prev + signedBaseDelta;
-    if (prev !== 0 && Math.sign(prev) !== Math.sign(signedBaseDelta)) {
-      const closed = Math.min(Math.abs(prev), Math.abs(signedBaseDelta));
-      const pnl = Math.sign(prev) * closed * (fillPrice - pos.phoenixEntry);
-      ledger.realizedPnlUsd += pnl;
-      ledger.collateralUsd += pnl;
-    }
-    if (Math.abs(next) < 1e-9) {
-      pos.phoenixBase = 0;
-      pos.phoenixEntry = 0;
-    } else if (prev === 0 || Math.sign(prev) === Math.sign(signedBaseDelta)) {
-      pos.phoenixEntry =
-        (Math.abs(prev) * pos.phoenixEntry +
-          Math.abs(signedBaseDelta) * fillPrice) /
-        Math.abs(next);
-      pos.phoenixBase = next;
-    } else {
-      pos.phoenixBase = next;
-      if (Math.sign(next) !== Math.sign(prev)) pos.phoenixEntry = fillPrice;
-    }
+  const { base: prev, entry: prevEntry } = getVenueLeg(pos, venue);
+  const next = prev + signedBaseDelta;
+  if (prev !== 0 && Math.sign(prev) !== Math.sign(signedBaseDelta)) {
+    const closed = Math.min(Math.abs(prev), Math.abs(signedBaseDelta));
+    const pnl = Math.sign(prev) * closed * (fillPrice - prevEntry);
+    ledger.realizedPnlUsd += pnl;
+    ledger.collateralUsd += pnl;
+  }
+  if (Math.abs(next) < 1e-9) {
+    setVenueLeg(pos, venue, 0, 0);
+  } else if (prev === 0 || Math.sign(prev) === Math.sign(signedBaseDelta)) {
+    const avgEntry =
+      (Math.abs(prev) * prevEntry + Math.abs(signedBaseDelta) * fillPrice) /
+      Math.abs(next);
+    setVenueLeg(pos, venue, next, avgEntry);
   } else {
-    const prev = pos.pacificaBase;
-    const next = prev + signedBaseDelta;
-    if (prev !== 0 && Math.sign(prev) !== Math.sign(signedBaseDelta)) {
-      const closed = Math.min(Math.abs(prev), Math.abs(signedBaseDelta));
-      const pnl = Math.sign(prev) * closed * (fillPrice - pos.pacificaEntry);
-      ledger.realizedPnlUsd += pnl;
-      ledger.collateralUsd += pnl;
-    }
-    if (Math.abs(next) < 1e-9) {
-      pos.pacificaBase = 0;
-      pos.pacificaEntry = 0;
-    } else if (prev === 0 || Math.sign(prev) === Math.sign(signedBaseDelta)) {
-      pos.pacificaEntry =
-        (Math.abs(prev) * pos.pacificaEntry +
-          Math.abs(signedBaseDelta) * fillPrice) /
-        Math.abs(next);
-      pos.pacificaBase = next;
-    } else {
-      pos.pacificaBase = next;
-      if (Math.sign(next) !== Math.sign(prev)) pos.pacificaEntry = fillPrice;
-    }
+    setVenueLeg(
+      pos,
+      venue,
+      next,
+      Math.sign(next) !== Math.sign(prev) ? fillPrice : prevEntry
+    );
   }
 }
 
 const CORE_MARKETS: MarketSymbol[] = ["SOL", "BTC", "ETH"];
-const SECONDARY_MARKETS: MarketSymbol[] = ["HYPE", "SUI", "AAVE", "DOGE", "XRP"];
+const SECONDARY_MARKETS: MarketSymbol[] = SUPPORTED_MARKETS.filter(
+  (s) => !CORE_MARKETS.includes(s)
+);
 let pollCycle = 0;
 
 async function refreshMarket(symbol: MarketSymbol) {
-  const [phoenix, pacifica] = await Promise.all([
+  const [phoenix, pacifica, backpack, imperial] = await Promise.all([
     fetchPhoenixBook(symbol, 20),
     fetchPacificaBook(symbol, 20),
+    fetchBackpackBook(symbol, 20),
+    fetchImperialBook(symbol, 20),
   ]);
-  books.set(symbol, mergeUnifiedBook(symbol, phoenix, pacifica, 24));
+  books.set(
+    symbol,
+    mergeUnifiedBook(symbol, phoenix, pacifica, backpack, imperial, 32)
+  );
 }
 
 async function refreshAllBooks(forceAll = false) {
   pollCycle += 1;
   await Promise.all(CORE_MARKETS.map((s) => refreshMarket(s)));
   if (forceAll) {
-    for (const sym of SECONDARY_MARKETS) {
-      await refreshMarket(sym);
+    for (let i = 0; i < SECONDARY_MARKETS.length; i += 4) {
+      await Promise.all(
+        SECONDARY_MARKETS.slice(i, i + 4).map((sym) => refreshMarket(sym))
+      );
     }
   } else {
-    const sym = SECONDARY_MARKETS[pollCycle % SECONDARY_MARKETS.length];
-    await refreshMarket(sym);
+    // Hydrate 2 secondary markets per tick so all 24 markets stay warm without burst rate limits
+    const idxA = (pollCycle * 2) % SECONDARY_MARKETS.length;
+    const idxB = (pollCycle * 2 + 1) % SECONDARY_MARKETS.length;
+    await Promise.all([
+      refreshMarket(SECONDARY_MARKETS[idxA]),
+      refreshMarket(SECONDARY_MARKETS[idxB]),
+    ]);
   }
 }
 
@@ -176,12 +205,15 @@ app.use(cors());
 app.use(express.json());
 
 app.get("/api/health", (_req, res) => {
+  const sol = books.get("SOL");
   res.json({
     ok: true,
     markets: SUPPORTED_MARKETS,
     venues: {
-      phoenix: books.get("SOL")?.venues.phoenix.healthy ?? false,
-      pacifica: books.get("SOL")?.venues.pacifica.healthy ?? false,
+      phoenix: sol?.venues.phoenix.healthy ?? false,
+      pacifica: sol?.venues.pacifica.healthy ?? false,
+      backpack: sol?.venues.backpack.healthy ?? false,
+      imperial: sol?.venues.imperial.healthy ?? false,
     },
     solana: solanaVault.status,
     updatedAt: Date.now(),
@@ -191,17 +223,51 @@ app.get("/api/health", (_req, res) => {
 app.get("/api/markets", (_req, res) => {
   const items = SUPPORTED_MARKETS.map((symbol) => {
     const b = books.get(symbol);
+    const meta = TOKEN_MAP[symbol];
+    const activeVenues = ALL_VENUES.filter((v) => b?.venues[v]?.healthy);
     return {
       symbol,
+      name: meta.name,
+      category: meta.category,
+      accentColor: meta.accentColor,
+      iconUrl: meta.iconUrl,
+      maxLeverage: meta.maxLeverage,
       midPrice: b?.midPrice ?? 0,
       spreadBps: b?.spreadBps ?? 0,
       arbEdgeBps: b?.arbEdgeBps ?? 0,
       phoenixHealthy: b?.venues.phoenix.healthy ?? false,
       pacificaHealthy: b?.venues.pacifica.healthy ?? false,
+      backpackHealthy: b?.venues.backpack.healthy ?? false,
+      imperialHealthy: b?.venues.imperial.healthy ?? false,
+      activeVenueCount: activeVenues.length,
       updatedAt: b?.updatedAt ?? 0,
     };
   });
   res.json({ markets: items, updatedAt: Date.now() });
+});
+
+app.get("/api/tokens", async (_req, res) => {
+  const funding = await fetchFundingArbScanner().catch(() => []);
+  const fundingMap = new Map(funding.map((f) => [f.symbol.toUpperCase(), f]));
+  const tokens = TOKEN_REGISTRY.map((meta) => {
+    const b = books.get(meta.symbol);
+    const f = fundingMap.get(meta.symbol);
+    const midPrice =
+      b?.midPrice && b.midPrice > 0
+        ? b.midPrice
+        : f?.phoenixMark || f?.pacificaMark || 0;
+    return {
+      ...meta,
+      midPrice,
+      spreadBps: b?.spreadBps ?? 0,
+      fundingSpreadAprPct: f?.spreadAprPct ?? 0,
+      bestLongVenue: f?.longVenue ?? "phoenix",
+      bestShortVenue: f?.shortVenue ?? "pacifica",
+      volume24hUsd: f?.pacificaVolume24hUsd ?? 0,
+      activeVenues: ALL_VENUES.filter((v) => b?.venues[v]?.healthy),
+    };
+  });
+  res.json({ tokens, count: tokens.length, updatedAt: Date.now() });
 });
 
 app.get("/api/chain", async (_req, res) => {
@@ -278,8 +344,8 @@ app.get("/api/quote", (req, res) => {
   const size = Number(req.query.size ?? 0);
   const venuesParam = req.query.venues as string | undefined;
   const allowedVenues = venuesParam
-    ? (venuesParam.split(",") as VenueId[])
-    : (["phoenix", "pacifica"] as VenueId[]);
+    ? (venuesParam.split(",") as VenueId[]).filter((v) => ALL_VENUES.includes(v))
+    : ALL_VENUES;
 
   if (!SUPPORTED_MARKETS.includes(symbol) || !["buy", "sell"].includes(side) || !(size > 0)) {
     return res.status(400).json({ error: "Invalid quote parameters" });
@@ -355,18 +421,21 @@ app.post("/api/withdraw", async (req, res) => {
   res.json(getAccountSnapshot(owner));
 });
 
-app.post("/api/execute", async (req, res) => {
+const handleExecute = async (req: express.Request, res: express.Response) => {
   const owner = resolveOwner(req.body?.owner);
   const ledger = accountStore.getOrCreate(owner);
   const symbol = ((req.body?.symbol as string) || "SOL").toUpperCase() as MarketSymbol;
   const side = ((req.body?.side as string) || "buy").toLowerCase() as Side;
   const size = Number(req.body?.size ?? 0);
-  const venues = (req.body?.venues as VenueId[] | undefined) ?? [
-    "phoenix",
-    "pacifica",
-  ];
+  const venues = ((req.body?.venues as VenueId[] | undefined) ?? ALL_VENUES).filter(
+    (v) => ALL_VENUES.includes(v)
+  );
 
-  const book = books.get(symbol);
+  let book = books.get(symbol);
+  if (!book && SUPPORTED_MARKETS.includes(symbol)) {
+    await refreshMarket(symbol);
+    book = books.get(symbol);
+  }
   if (!book || !(size > 0)) {
     return res.status(400).json({ error: "Invalid order or book unavailable" });
   }
@@ -465,16 +534,26 @@ app.post("/api/execute", async (req, res) => {
   ledger.recentReceipts = ledger.recentReceipts.slice(0, 20);
   accountStore.save();
   res.json({ receipt, route, account: getAccountSnapshot(owner) });
-});
+};
+
+app.post("/api/execute", handleExecute);
+app.post("/api/trade", handleExecute);
 
 app.post("/api/hedge", async (req, res) => {
   const owner = resolveOwner(req.body?.owner);
   const ledger = accountStore.getOrCreate(owner);
   const symbol = ((req.body?.symbol as string) || "SOL").toUpperCase() as MarketSymbol;
   const size = Number(req.body?.size ?? 100);
+  const reqLong = req.body?.longVenue as VenueId | undefined;
+  const reqShort = req.body?.shortVenue as VenueId | undefined;
   const longVenue: VenueId =
-    req.body?.longVenue === "pacifica" ? "pacifica" : "phoenix";
-  const shortVenue: VenueId = longVenue === "phoenix" ? "pacifica" : "phoenix";
+    reqLong && ALL_VENUES.includes(reqLong) ? reqLong : "phoenix";
+  const shortVenue: VenueId =
+    reqShort && ALL_VENUES.includes(reqShort) && reqShort !== longVenue
+      ? reqShort
+      : longVenue === "phoenix"
+        ? "pacifica"
+        : "phoenix";
 
   let book = books.get(symbol);
   if (!book) {
@@ -579,17 +658,27 @@ app.post("/api/rebalance", async (req, res) => {
   for (const sym of SUPPORTED_MARKETS) {
     const pos = ledger.positions[sym];
     if (!pos) continue;
-    const net = pos.phoenixBase + pos.pacificaBase;
+    const net =
+      pos.phoenixBase +
+      pos.pacificaBase +
+      (pos.backpackBase ?? 0) +
+      (pos.imperialBase ?? 0);
     if (Math.abs(net) < 1e-6) continue;
 
-    const book = books.get(sym);
+    let book = books.get(sym);
+    if (!book) {
+      await refreshMarket(sym);
+      book = books.get(sym);
+    }
     if (!book) continue;
 
-    // Prefer the venue with less exposure in the same direction to maximize cross-venue netting
-    const hedgeVenue: VenueId =
-      Math.abs(pos.phoenixBase) >= Math.abs(pos.pacificaBase)
-        ? "pacifica"
-        : "phoenix";
+    // Pick healthy venue with lowest existing exposure to maximize cross-venue netting
+    const sortedVenues = [...ALL_VENUES]
+      .filter((v) => book!.venues[v]?.healthy)
+      .sort(
+        (a, b) => Math.abs(getVenueLeg(pos, a).base) - Math.abs(getVenueLeg(pos, b).base)
+      );
+    const hedgeVenue: VenueId = sortedVenues[0] ?? "pacifica";
     const hedgeSide: Side = net > 0 ? "sell" : "buy";
     const route = computeSmartRoute(book, hedgeSide, Math.abs(net), [hedgeVenue]);
     const leg = route.legs[0];
@@ -648,8 +737,15 @@ app.post("/api/close", async (req, res) => {
     return res.status(400).json({ error: `Unsupported symbol ${symbol}` });
   }
   const pos = ledger.positions[symbol];
-  const book = books.get(symbol);
-  if (!book || !pos || (Math.abs(pos.phoenixBase) < 1e-9 && Math.abs(pos.pacificaBase) < 1e-9)) {
+  let book = books.get(symbol);
+  if (!book) {
+    await refreshMarket(symbol);
+    book = books.get(symbol);
+  }
+  const hasAny =
+    pos &&
+    ALL_VENUES.some((v) => Math.abs(getVenueLeg(pos, v).base) > 1e-9);
+  if (!book || !pos || !hasAny) {
     return res.status(400).json({ error: `No open ${symbol} position to close` });
   }
 
@@ -657,25 +753,22 @@ app.post("/api/close", async (req, res) => {
   let pacDelta = 0;
   let pacPrice = book.midPrice;
 
-  if (Math.abs(pos.phoenixBase) > 1e-9) {
-    const closeSide: Side = pos.phoenixBase > 0 ? "sell" : "buy";
-    const route = computeSmartRoute(book, closeSide, Math.abs(pos.phoenixBase), ["phoenix"]);
+  for (const venue of ALL_VENUES) {
+    const { base } = getVenueLeg(pos, venue);
+    if (Math.abs(base) <= 1e-9) continue;
+    const closeSide: Side = base > 0 ? "sell" : "buy";
+    const route = computeSmartRoute(book, closeSide, Math.abs(base), [venue]);
     const leg = route.legs[0];
     const px = leg?.avgRawPrice ?? book.midPrice;
-    const fee = leg?.feeUsd ?? (Math.abs(pos.phoenixBase) * px * 3.5) / 10_000;
-    applyFillToPosition(ledger, symbol, "phoenix", -pos.phoenixBase, px, fee);
+    const fee =
+      leg?.feeUsd ??
+      (Math.abs(base) * px * VENUE_TAKER_FEE_BPS[venue]) / 10_000;
+    applyFillToPosition(ledger, symbol, venue, -base, px, fee);
     if (leg) legs.push(leg);
-  }
-
-  if (Math.abs(pos.pacificaBase) > 1e-9) {
-    pacDelta = -pos.pacificaBase;
-    const closeSide: Side = pos.pacificaBase > 0 ? "sell" : "buy";
-    const route = computeSmartRoute(book, closeSide, Math.abs(pos.pacificaBase), ["pacifica"]);
-    const leg = route.legs[0];
-    pacPrice = leg?.avgRawPrice ?? book.midPrice;
-    const fee = leg?.feeUsd ?? (Math.abs(pos.pacificaBase) * pacPrice * 4.0) / 10_000;
-    applyFillToPosition(ledger, symbol, "pacifica", -pos.pacificaBase, pacPrice, fee);
-    if (leg) legs.push(leg);
+    if (venue === "pacifica") {
+      pacDelta = -base;
+      pacPrice = px;
+    }
   }
 
   let solanaTx = undefined;

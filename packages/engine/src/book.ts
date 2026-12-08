@@ -1,23 +1,55 @@
-import type {
-  MarketSymbol,
-  OrderbookLevel,
-  UnifiedBook,
-  VenueBookSnapshot,
+import {
+  ALL_VENUES,
+  type MarketSymbol,
+  type OrderbookLevel,
+  type UnifiedBook,
+  type VenueBookSnapshot,
+  type VenueId,
+  VENUE_TAKER_FEE_BPS,
 } from "./types.js";
+
+export function emptyVenueBook(
+  venue: VenueId,
+  symbol: MarketSymbol
+): VenueBookSnapshot {
+  return {
+    venue,
+    symbol,
+    bids: [],
+    asks: [],
+    bestBid: null,
+    bestAsk: null,
+    midPrice: null,
+    spreadBps: null,
+    takerFeeBps: VENUE_TAKER_FEE_BPS[venue],
+    updatedAt: Date.now(),
+    latencyMs: 0,
+    healthy: false,
+  };
+}
 
 export function mergeUnifiedBook(
   symbol: MarketSymbol,
   phoenix: VenueBookSnapshot,
   pacifica: VenueBookSnapshot,
-  maxLevels = 24
+  backpack: VenueBookSnapshot = emptyVenueBook("backpack", symbol),
+  imperial: VenueBookSnapshot = emptyVenueBook("imperial", symbol),
+  maxLevels = 32
 ): UnifiedBook {
+  const venues: Record<VenueId, VenueBookSnapshot> = {
+    phoenix,
+    pacifica,
+    backpack,
+    imperial,
+  };
+
   // Sort consolidated bids by fee-adjusted effective price descending (best sell fill first)
-  const bids: OrderbookLevel[] = [...phoenix.bids, ...pacifica.bids]
+  const bids: OrderbookLevel[] = ALL_VENUES.flatMap((v) => venues[v].bids)
     .sort((a, b) => b.effectivePrice - a.effectivePrice)
     .slice(0, maxLevels);
 
   // Sort consolidated asks by fee-adjusted effective price ascending (best buy fill first)
-  const asks: OrderbookLevel[] = [...phoenix.asks, ...pacifica.asks]
+  const asks: OrderbookLevel[] = ALL_VENUES.flatMap((v) => venues[v].asks)
     .sort((a, b) => a.effectivePrice - b.effectivePrice)
     .slice(0, maxLevels);
 
@@ -49,7 +81,7 @@ export function mergeUnifiedBook(
     spreadUsd,
     spreadBps,
     arbEdgeBps,
-    venues: { phoenix, pacifica },
+    venues,
     updatedAt: Date.now(),
   };
 }

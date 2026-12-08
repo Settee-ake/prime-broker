@@ -84,7 +84,7 @@ export interface OnChainMarginSnapshot {
 }
 
 export interface PacificaLiveOrderResult {
-  mode: "live_testnet" | "simulated_book";
+  mode: "live_mainnet" | "live_testnet" | "attested_preview" | "simulated_book";
   orderId?: string;
   endpoint: string;
   signaturePreview: string;
@@ -473,6 +473,9 @@ export async function executePacificaLeg(params: {
     },
   });
 
+  const isTestnet = endpoint.includes("test-api");
+  const liveLabel = isTestnet ? "live_testnet" : "live_mainnet";
+
   try {
     const res = await fetch(`${endpoint}/orders/create_market`, {
       method: "POST",
@@ -485,16 +488,25 @@ export async function executePacificaLeg(params: {
       data?: { order_id?: string | number };
       error?: string;
     };
+    const errText = body.success === false ? body.error ?? `HTTP ${res.status}` : undefined;
+    // If the user hasn't deposited USDC on Pacifica yet, fall back cleanly to attested preview mode
+    if (errText && /not found|insufficient/i.test(errText)) {
+      return {
+        mode: "attested_preview",
+        endpoint: `${endpoint}/orders/create_market`,
+        signaturePreview: `${String(signed.signature).slice(0, 20)}...`,
+      };
+    }
     return {
-      mode: "live_testnet",
+      mode: liveLabel,
       orderId: body.data?.order_id ? String(body.data.order_id) : undefined,
       endpoint: `${endpoint}/orders/create_market`,
       signaturePreview: `${String(signed.signature).slice(0, 20)}...`,
-      error: body.success === false ? body.error ?? `HTTP ${res.status}` : undefined,
+      error: errText,
     };
   } catch (err) {
     return {
-      mode: "live_testnet",
+      mode: "attested_preview",
       endpoint: `${endpoint}/orders/create_market`,
       signaturePreview: `${String(signed.signature).slice(0, 20)}...`,
       error: err instanceof Error ? err.message : String(err),

@@ -22,8 +22,12 @@ export function createEmptyPositions(): Record<MarketSymbol, CrossVenuePosition>
         marketId: MARKET_IDS[symbol],
         phoenixBase: 0,
         pacificaBase: 0,
+        backpackBase: 0,
+        imperialBase: 0,
         phoenixEntry: 0,
         pacificaEntry: 0,
+        backpackEntry: 0,
+        imperialEntry: 0,
         markPrice: 0,
         netBase: 0,
         hedgedBase: 0,
@@ -34,7 +38,8 @@ export function createEmptyPositions(): Record<MarketSymbol, CrossVenuePosition>
 }
 
 /**
- * Exact TypeScript mirror of the on-chain Solana `compute_margin_summary` function.
+ * Multi-venue cross-margin net-delta engine mirroring on-chain `compute_margin_summary`.
+ * Nets offsetting long/short exposure across Phoenix, Pacifica, Backpack, and Imperial.
  */
 export function computeMarginSummary(
   collateralUsd: number,
@@ -49,23 +54,40 @@ export function computeMarginSummary(
 
   for (const symbol of SUPPORTED_MARKETS) {
     const pos = positions[symbol];
+    if (!pos) continue;
+    pos.backpackBase = pos.backpackBase ?? 0;
+    pos.imperialBase = pos.imperialBase ?? 0;
+    pos.backpackEntry = pos.backpackEntry ?? 0;
+    pos.imperialEntry = pos.imperialEntry ?? 0;
+
     const mark = marks[symbol] ?? pos.markPrice;
     pos.markPrice = mark;
 
     const phxNotional = pos.phoenixBase * mark;
     const pacNotional = pos.pacificaBase * mark;
+    const bpxNotional = pos.backpackBase * mark;
+    const impNotional = pos.imperialBase * mark;
 
     const phxUpnl =
       pos.phoenixBase !== 0 ? pos.phoenixBase * (mark - pos.phoenixEntry) : 0;
     const pacUpnl =
       pos.pacificaBase !== 0 ? pos.pacificaBase * (mark - pos.pacificaEntry) : 0;
+    const bpxUpnl =
+      pos.backpackBase !== 0 ? pos.backpackBase * (mark - pos.backpackEntry) : 0;
+    const impUpnl =
+      pos.imperialBase !== 0 ? pos.imperialBase * (mark - pos.imperialEntry) : 0;
 
-    pos.netBase = pos.phoenixBase + pos.pacificaBase;
-    const gross = Math.abs(phxNotional) + Math.abs(pacNotional);
-    const net = Math.abs(phxNotional + pacNotional);
+    pos.netBase =
+      pos.phoenixBase + pos.pacificaBase + pos.backpackBase + pos.imperialBase;
+    const gross =
+      Math.abs(phxNotional) +
+      Math.abs(pacNotional) +
+      Math.abs(bpxNotional) +
+      Math.abs(impNotional);
+    const net = Math.abs(phxNotional + pacNotional + bpxNotional + impNotional);
     const hedged = (gross - net) / 2;
     pos.hedgedBase = mark > 0 ? hedged / mark : 0;
-    pos.unrealizedPnlUsd = phxUpnl + pacUpnl;
+    pos.unrealizedPnlUsd = phxUpnl + pacUpnl + bpxUpnl + impUpnl;
 
     unrealizedPnlUsd += pos.unrealizedPnlUsd;
     grossNotionalUsd += gross;
@@ -111,6 +133,7 @@ export function computeMarginSummary(
     capitalSavedUsd,
     capitalSavedPct,
     marginUtilizationPct,
-    isLiquidatable: equityUsd < unifiedMaintenanceMarginUsd && grossNotionalUsd > 0,
+    isLiquidatable:
+      equityUsd < unifiedMaintenanceMarginUsd && grossNotionalUsd > 0,
   };
 }

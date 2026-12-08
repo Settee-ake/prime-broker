@@ -1,4 +1,5 @@
 import {
+  ALL_VENUES,
   type OrderbookLevel,
   type RouteLeg,
   type RoutePlan,
@@ -6,16 +7,17 @@ import {
   type UnifiedBook,
   type VenueComparison,
   type VenueId,
+  VENUE_META,
   VENUE_TAKER_FEE_BPS,
 } from "./types.js";
 
 function walkSingleVenue(
+  venue: VenueId,
   levels: OrderbookLevel[],
   size: number,
   side: Side,
   midPrice: number
 ): VenueComparison {
-  const venue = levels[0]?.venue ?? "phoenix";
   if (size <= 0 || levels.length === 0) {
     return { venue, fillable: false, avgEffectivePrice: null, slippageBps: null };
   }
@@ -51,13 +53,14 @@ function walkSingleVenue(
 
 /**
  * Smart Order Router: walks the consolidated fee-adjusted L2 orderbook across
- * Phoenix Perps and Pacifica to minimize all-in execution cost (price + taker fee + impact).
+ * all integrated Solana perp venues (Phoenix, Pacifica, Backpack, Imperial)
+ * to minimize all-in execution cost (price + taker fee + impact).
  */
 export function computeSmartRoute(
   book: UnifiedBook,
   side: Side,
   requestedSize: number,
-  allowedVenues: VenueId[] = ["phoenix", "pacifica"]
+  allowedVenues: VenueId[] = ALL_VENUES
 ): RoutePlan {
   const rawLevels = allowedVenues.flatMap((v) =>
     side === "buy" ? book.venues[v]?.asks ?? [] : book.venues[v]?.bids ?? []
@@ -79,6 +82,8 @@ export function computeSmartRoute(
   > = {
     phoenix: { size: 0, rawNotional: 0, effNotional: 0 },
     pacifica: { size: 0, rawNotional: 0, effNotional: 0 },
+    backpack: { size: 0, rawNotional: 0, effNotional: 0 },
+    imperial: { size: 0, rawNotional: 0, effNotional: 0 },
   };
 
   let remaining = Math.max(0, requestedSize);
@@ -93,7 +98,7 @@ export function computeSmartRoute(
 
   const filledSize = requestedSize - remaining;
   const legs: RouteLeg[] = [];
-  for (const venue of ["phoenix", "pacifica"] as VenueId[]) {
+  for (const venue of ALL_VENUES) {
     const a = accum[venue];
     if (a.size <= 1e-9) continue;
     const avgRawPrice = a.rawNotional / a.size;
@@ -110,16 +115,15 @@ export function computeSmartRoute(
       feeBps,
       feeUsd,
       sharePct: filledSize > 0 ? (a.size / filledSize) * 100 : 0,
-      executionPath:
-        venue === "phoenix"
-          ? "solana-pinocchio-cpi"
-          : "pacifica-agent-key-omnibus",
+      executionPath: VENUE_META[venue].executionPath,
     });
   }
 
   const totalNotionalUsd = legs.reduce((s, l) => s + l.notionalUsd, 0);
-  const totalEffNotional =
-    accum.phoenix.effNotional + accum.pacifica.effNotional;
+  const totalEffNotional = ALL_VENUES.reduce(
+    (s, v) => s + accum[v].effNotional,
+    0
+  );
   const totalFeeUsd = legs.reduce((s, l) => s + l.feeUsd, 0);
   const avgRawPrice = filledSize > 0 ? totalNotionalUsd / filledSize : 0;
   const avgEffectivePrice = filledSize > 0 ? totalEffNotional / filledSize : 0;
@@ -131,25 +135,23 @@ export function computeSmartRoute(
         : ((book.midPrice - avgEffectivePrice) / book.midPrice) * 10_000
       : 0;
 
-  const phoenixSingle = walkSingleVenue(
-    side === "buy" ? book.venues.phoenix.asks : book.venues.phoenix.bids,
-    requestedSize,
-    side,
-    book.midPrice
-  );
-  phoenixSingle.venue = "phoenix";
+  const singleVenue = Object.fromEntries(
+    ALL_VENUES.map((v) => [
+      v,
+      walkSingleVenue(
+        v,
+        side === "buy" ? book.venues[v]?.asks ?? [] : book.venues[v]?.bids ?? [],
+        requestedSize,
+        side,
+        book.midPrice
+      ),
+    ])
+  ) as Record<VenueId, VenueComparison>;
 
-  const pacificaSingle = walkSingleVenue(
-    side === "buy" ? book.venues.pacifica.asks : book.venues.pacifica.bids,
-    requestedSize,
-    side,
-    book.midPrice
-  );
-  pacificaSingle.venue = "pacifica";
+  const fillableSingles = allowedVenues
+    .map((v) => singleVenue[v])
+    .filter((s) => s.fillable && s.avgEffectivePrice !== null);
 
-  const fillableSingles = [phoenixSingle, pacificaSingle].filter(
-    (s) => s.fillable && s.avgEffectivePrice !== null
-  );
   let savingsVsBestSingleBps = 0;
   let savingsVsBestSingleUsd = 0;
 
@@ -180,10 +182,7 @@ export function computeSmartRoute(
     totalFeeUsd,
     midPrice: book.midPrice,
     slippageBps,
-    singleVenue: {
-      phoenix: phoenixSingle,
-      pacifica: pacificaSingle,
-    },
+    singleVenue,
     savingsVsBestSingleBps,
     savingsVsBestSingleUsd,
   };

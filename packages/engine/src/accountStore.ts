@@ -31,15 +31,25 @@ export class AccountStore {
         StoredUserLedger
       >;
       for (const [owner, ledger] of Object.entries(raw)) {
-        // Ensure all 8 markets exist even if state file was created with fewer markets
-        const mergedPositions = {
-          ...createEmptyPositions(),
-          ...ledger.positions,
-        };
+        // Ensure all 24 markets and 4 venue leg fields exist even when migrating older state
+        const empty = createEmptyPositions();
+        for (const [sym, pos] of Object.entries(ledger.positions ?? {})) {
+          if (sym in empty && pos) {
+            const key = sym as MarketSymbol;
+            empty[key] = {
+              ...empty[key],
+              ...pos,
+              backpackBase: pos.backpackBase ?? 0,
+              backpackEntry: pos.backpackEntry ?? 0,
+              imperialBase: pos.imperialBase ?? 0,
+              imperialEntry: pos.imperialEntry ?? 0,
+            };
+          }
+        }
         this.accounts.set(owner, {
           ...ledger,
           owner,
-          positions: mergedPositions,
+          positions: empty,
           recentReceipts: (ledger.recentReceipts ?? []).slice(0, 20),
         });
       }

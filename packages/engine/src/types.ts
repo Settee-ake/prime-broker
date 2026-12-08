@@ -1,14 +1,39 @@
-export type VenueId = "phoenix" | "pacifica";
+export type VenueId = "phoenix" | "pacifica" | "backpack" | "imperial";
+
+export const ALL_VENUES: VenueId[] = [
+  "phoenix",
+  "pacifica",
+  "backpack",
+  "imperial",
+];
+
 export type Side = "buy" | "sell";
+
 export type MarketSymbol =
   | "SOL"
   | "BTC"
   | "ETH"
   | "HYPE"
   | "SUI"
+  | "JUP"
   | "AAVE"
   | "DOGE"
-  | "XRP";
+  | "XRP"
+  | "AVAX"
+  | "BNB"
+  | "LINK"
+  | "ADA"
+  | "ARB"
+  | "LTC"
+  | "NEAR"
+  | "UNI"
+  | "CRV"
+  | "ENA"
+  | "TAO"
+  | "WLD"
+  | "VIRTUAL"
+  | "PUMP"
+  | "FARTCOIN";
 
 export const SUPPORTED_MARKETS: MarketSymbol[] = [
   "SOL",
@@ -16,35 +41,95 @@ export const SUPPORTED_MARKETS: MarketSymbol[] = [
   "ETH",
   "HYPE",
   "SUI",
+  "JUP",
   "AAVE",
   "DOGE",
   "XRP",
+  "AVAX",
+  "BNB",
+  "LINK",
+  "ADA",
+  "ARB",
+  "LTC",
+  "NEAR",
+  "UNI",
+  "CRV",
+  "ENA",
+  "TAO",
+  "WLD",
+  "VIRTUAL",
+  "PUMP",
+  "FARTCOIN",
 ];
 
-export const MARKET_IDS: Record<MarketSymbol, number> = {
-  SOL: 0,
-  BTC: 1,
-  ETH: 2,
-  HYPE: 3,
-  SUI: 4,
-  AAVE: 5,
-  DOGE: 6,
-  XRP: 7,
-};
+export const MARKET_IDS: Record<MarketSymbol, number> = Object.fromEntries(
+  SUPPORTED_MARKETS.map((sym, idx) => [sym, idx])
+) as Record<MarketSymbol, number>;
 
 export const VENUE_TAKER_FEE_BPS: Record<VenueId, number> = {
   phoenix: 3.5,
   pacifica: 4.0,
+  backpack: 5.0,
+  imperial: 1.0,
+};
+
+export interface VenueMeta {
+  id: VenueId;
+  name: string;
+  shortCode: string;
+  tag: string;
+  takerFeeBps: number;
+  executionPath:
+    | "solana-pinocchio-cpi"
+    | "pacifica-agent-key-omnibus"
+    | "backpack-solana-clob"
+    | "imperial-armada-clob";
+}
+
+export const VENUE_META: Record<VenueId, VenueMeta> = {
+  phoenix: {
+    id: "phoenix",
+    name: "Phoenix Perps",
+    shortCode: "PHX",
+    tag: "P",
+    takerFeeBps: 3.5,
+    executionPath: "solana-pinocchio-cpi",
+  },
+  pacifica: {
+    id: "pacifica",
+    name: "Pacifica",
+    shortCode: "PAC",
+    tag: "C",
+    takerFeeBps: 4.0,
+    executionPath: "pacifica-agent-key-omnibus",
+  },
+  backpack: {
+    id: "backpack",
+    name: "Backpack Perps",
+    shortCode: "BPX",
+    tag: "B",
+    takerFeeBps: 5.0,
+    executionPath: "backpack-solana-clob",
+  },
+  imperial: {
+    id: "imperial",
+    name: "Imperial Armada",
+    shortCode: "IMP",
+    tag: "I",
+    takerFeeBps: 1.0,
+    executionPath: "imperial-armada-clob",
+  },
 };
 
 export interface OrderbookLevel {
   price: number;
   size: number;
   venue: VenueId;
-  /** Fee-adjusted effective price for a taker (higher on asks, lower on bids). */
+  /** Fee-adjusted effective price used by the Smart Order Router */
   effectivePrice: number;
-  orders?: number;
 }
+
+export type PriceLevel = OrderbookLevel;
 
 export interface VenueBookSnapshot {
   venue: VenueId;
@@ -53,11 +138,14 @@ export interface VenueBookSnapshot {
   asks: OrderbookLevel[];
   bestBid: number | null;
   bestAsk: number | null;
-  slotOrSeq: number | null;
-  latencyMs: number;
+  midPrice?: number | null;
+  spreadBps?: number | null;
+  takerFeeBps?: number;
   updatedAt: number;
+  latencyMs: number;
   healthy: boolean;
   error?: string;
+  slotOrSeq?: number | null;
 }
 
 export interface UnifiedBook {
@@ -69,10 +157,16 @@ export interface UnifiedBook {
   midPrice: number;
   spreadUsd: number;
   spreadBps: number;
-  /** Positive if best cross-venue bid > best cross-venue ask (after fees). */
   arbEdgeBps: number;
   venues: Record<VenueId, VenueBookSnapshot>;
   updatedAt: number;
+}
+
+export interface VenueComparison {
+  venue: VenueId;
+  fillable: boolean;
+  avgEffectivePrice: number | null;
+  slippageBps: number | null;
 }
 
 export interface RouteLeg {
@@ -85,14 +179,7 @@ export interface RouteLeg {
   feeBps: number;
   feeUsd: number;
   sharePct: number;
-  executionPath: "solana-pinocchio-cpi" | "pacifica-agent-key-omnibus";
-}
-
-export interface VenueComparison {
-  venue: VenueId;
-  fillable: boolean;
-  avgEffectivePrice: number | null;
-  slippageBps: number | null;
+  executionPath: VenueMeta["executionPath"];
 }
 
 export interface RoutePlan {
@@ -107,9 +194,7 @@ export interface RoutePlan {
   totalFeeUsd: number;
   midPrice: number;
   slippageBps: number;
-  /** Comparison against executing 100% on a single venue. */
   singleVenue: Record<VenueId, VenueComparison>;
-  /** Basis points saved vs worst single venue and best single venue. */
   savingsVsBestSingleBps: number;
   savingsVsBestSingleUsd: number;
 }
@@ -119,8 +204,12 @@ export interface CrossVenuePosition {
   marketId: number;
   phoenixBase: number;
   pacificaBase: number;
+  backpackBase: number;
+  imperialBase: number;
   phoenixEntry: number;
   pacificaEntry: number;
+  backpackEntry: number;
+  imperialEntry: number;
   markPrice: number;
   netBase: number;
   hedgedBase: number;
@@ -155,10 +244,11 @@ export interface ExecutionReceipt {
   solanaTx?: {
     signature: string;
     slot: number;
-    explorerUrl: string;
-    programId: string;
-    pda: string;
     cluster: string;
+    explorerUrl: string;
+    instruction?: string;
+    programId?: string;
+    pda?: string;
   };
   phoenixCpiInstruction?: {
     programId: string;
@@ -169,9 +259,10 @@ export interface ExecutionReceipt {
   pacificaAttestation?: {
     nonce: number;
     agentSigned: boolean;
-    network: "mainnet" | "testnet";
-    liveMode?: "live_testnet" | "simulated_book";
+    network: string;
+    liveMode?: "live_mainnet" | "live_testnet" | "attested_preview" | "simulated_book";
     orderId?: string;
+    error?: string;
   };
 }
 
@@ -186,7 +277,7 @@ export interface PrimeAccountState {
   collateralUsd: number;
   realizedPnlUsd: number;
   pacificaNonce: number;
-  positions: Record<MarketSymbol, CrossVenuePosition>;
   margin: MarginSummary;
+  positions: Record<MarketSymbol, CrossVenuePosition>;
   recentReceipts: ExecutionReceipt[];
 }
