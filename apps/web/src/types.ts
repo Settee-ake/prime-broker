@@ -253,6 +253,8 @@ export interface RoutePlan {
   singleVenue: Record<VenueId, VenueComparison>;
   savingsVsBestSingleBps: number;
   savingsVsBestSingleUsd: number;
+  bestSingleVenue?: VenueId | null;
+  bestSingleEffectivePrice?: number | null;
 }
 
 export interface CrossVenuePosition {
@@ -313,6 +315,16 @@ export interface FundingArbOpportunity {
   timestampMs: number;
 }
 
+export interface SavingsReceipt {
+  routedEffectivePrice: number;
+  bestSingleVenue: VenueId | null;
+  bestSingleEffectivePrice: number | null;
+  noSingleVenueCouldFill: boolean;
+  savedBps: number;
+  savedUsd: number;
+  venuesUsed: number;
+}
+
 export interface ExecutionReceipt {
   id: string;
   timestamp: number;
@@ -320,6 +332,7 @@ export interface ExecutionReceipt {
   symbol?: MarketSymbol;
   summary: string;
   legs: RouteLeg[];
+  savings?: SavingsReceipt;
   solanaTx?: {
     signature: string;
     slot: number;

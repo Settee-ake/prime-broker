@@ -44,7 +44,8 @@ fn validate_spl_usdc_accounts(
     {
         return Err(PrimeError::InvalidProgramId.into());
     }
-    let (user_mint, user_owner) = parse_spl_token_mint_and_owner(&user_usdc_ata.try_borrow_data()?)?;
+    let (user_mint, user_owner) =
+        parse_spl_token_mint_and_owner(&user_usdc_ata.try_borrow_data()?)?;
     let (vault_mint, vault_owner) =
         parse_spl_token_mint_and_owner(&vault_usdc_ata.try_borrow_data()?)?;
 
@@ -77,17 +78,18 @@ pub fn encode_spl_transfer(amount: u64) -> [u8; 9] {
 /// 1. `[writable]` vault_config PDA (`[b"prime_vault"]`)
 /// 2. `[writable]` user_margin PDA (`[b"margin", owner]`)
 /// 3. `[]` system_program (required on first deposit to allocate PDA)
-/// Optional Mainnet SPL USDC custody accounts (pass all 3 to transfer real SPL USDC):
+/// SPL USDC custody accounts (required: collateral is only credited for USDC that moved):
 /// 4. `[writable]` user_usdc_ata
 /// 5. `[writable]` vault_usdc_ata (owned by `vault_config` PDA)
 /// 6. `[]` spl_token_program (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`)
 pub fn process_deposit(accounts: &[AccountInfo], params: &CollateralParams) -> ProgramResult {
     let (owner, vault_acc, margin_acc, _vault_bump, margin_bump) = validate_accounts(accounts)?;
+    if accounts.len() < 7 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    crate::governance::ensure_not_paused(&read_borsh(&vault_acc.try_borrow_data()?)?)?;
 
     if margin_acc.lamports() == 0 {
-        if accounts.len() < 4 {
-            return Err(ProgramError::NotEnoughAccountKeys);
-        }
         let bump = [margin_bump];
         let margin_seeds = seeds!(MARGIN_SEED, owner.key(), &bump);
         create_pda_if_needed(
@@ -99,8 +101,8 @@ pub fn process_deposit(accounts: &[AccountInfo], params: &CollateralParams) -> P
         )?;
     }
 
-    // Real SPL Token USDC transfer CPI when Mainnet/Devnet token accounts are provided.
-    if accounts.len() >= 7 {
+    // SPL Token USDC transfer CPI: the ledger is credited only for USDC that actually moved.
+    {
         let user_usdc_ata = &accounts[4];
         let vault_usdc_ata = &accounts[5];
         let token_program = &accounts[6];
@@ -159,12 +161,15 @@ pub fn process_deposit(accounts: &[AccountInfo], params: &CollateralParams) -> P
 /// 0. `[signer, writable]` owner
 /// 1. `[writable]` vault_config PDA
 /// 2. `[writable]` user_margin PDA
-/// Optional Mainnet SPL USDC custody accounts (pass all 3 to transfer real SPL USDC):
+/// SPL USDC custody accounts (required):
 /// 3. `[writable]` user_usdc_ata
 /// 4. `[writable]` vault_usdc_ata (owned by `vault_config` PDA)
 /// 5. `[]` spl_token_program
 pub fn process_withdraw(accounts: &[AccountInfo], params: &CollateralParams) -> ProgramResult {
     let (owner, vault_acc, margin_acc, vault_bump, _) = validate_accounts(accounts)?;
+    if accounts.len() < 6 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
 
     let mut config: PrimeVaultConfig = read_borsh(&vault_acc.try_borrow_data()?)?;
     let mut margin_data = margin_acc.try_borrow_mut_data()?;
@@ -185,8 +190,8 @@ pub fn process_withdraw(accounts: &[AccountInfo], params: &CollateralParams) -> 
         return Err(PrimeError::InsufficientMargin.into());
     }
 
-    // Real PDA-signed SPL Token USDC transfer CPI back to user when token accounts are passed.
-    if accounts.len() >= 6 {
+    // PDA-signed SPL Token USDC transfer CPI back to the owner.
+    {
         let user_usdc_ata = &accounts[3];
         let vault_usdc_ata = &accounts[4];
         let token_program = &accounts[5];
@@ -242,7 +247,7 @@ fn validate_accounts<'a>(
         return Err(ProgramError::MissingRequiredSignature);
     }
     let (expected_vault, vault_bump) = find_program_address(&[VAULT_SEED], &crate::ID);
-    if vault_acc.key() != &expected_vault {
+    if vault_acc.key() != &expected_vault || !vault_acc.is_owned_by(&crate::ID) {
         return Err(PrimeError::InvalidPdaSeeds.into());
     }
     let (expected_margin, margin_bump) =

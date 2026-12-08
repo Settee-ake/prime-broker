@@ -79,6 +79,10 @@ function fmtSize(s: number) {
   return s.toFixed(3);
 }
 
+function legOf(p: object, v: VenueId): number {
+  return (p as Record<string, number | undefined>)[`${v}Base`] ?? 0;
+}
+
 function shortAddr(addr?: string | null) {
   if (!addr || addr.length < 10) return addr ?? "—";
   return `${addr.slice(0, 4)}…${addr.slice(-4)}`;
@@ -122,6 +126,18 @@ export default function App() {
   const [venueMenu, setVenueMenu] = useState<null | "ticker" | "book">(null);
   const [bookVenues, setBookVenues] = useState<VenueId[]>([...ALL_VENUES]);
   const [candleSources, setCandleSources] = useState<VenueId[]>([]);
+  const [vaultGov, setVaultGov] = useState<{
+    cluster?: string;
+    config: {
+      admin: string;
+      guardian: string;
+      keeper: string;
+      timelockSecs: number;
+      maxAttestedPnlUsdc: number;
+      paused: boolean;
+      pending: { eta: number } | null;
+    } | null;
+  } | null>(null);
   const [health, setHealth] = useState<{ execution?: { mode?: string } } | null>(null);
   const [drawerTab, setDrawerTab] = useState<"positions" | "balances" | "history" | "pda">("positions");
   const [ticketMode, setTicketMode] = useState<"sor" | "hedge" | "vault">("sor");
@@ -383,6 +399,14 @@ export default function App() {
   }, [activeOwner, account?.collateralUsd, account?.margin.grossNotionalUsd]);
 
   useEffect(() => {
+    if (centerTab !== "info") return;
+    fetch("/api/vault/config")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setVaultGov(d))
+      .catch(() => {});
+  }, [centerTab]);
+
+  useEffect(() => {
     if (centerTab !== "stress") return;
     const ctrl = new AbortController();
     fetch("/api/stress-test", {
@@ -488,6 +512,11 @@ export default function App() {
         )
     );
   }, [account]);
+
+  const positionVenues = useMemo(
+    () => ALL_VENUES.filter((v) => openPositions.some((p) => Math.abs(legOf(p, v)) > 1e-6)),
+    [openPositions]
+  );
 
   const activeTokenMeta = useMemo(
     () => tokens.find((t) => t.symbol === symbol) ?? null,
@@ -994,6 +1023,52 @@ export default function App() {
                         <span className="c-green">1.5% Basis Buffer vs. 20% Isolated (92.5% Saved)</span>
                       </div>
                     </div>
+
+                    <div style={{ fontWeight: 700, fontSize: 14, margin: "16px 0 8px" }}>Governance</div>
+                    {vaultGov?.config ? (
+                      <div className="bp-kv-list mono">
+                        <div className="bp-kv">
+                          <span className="bp-kv-k">Admin (multisig)</span>
+                          <span>{shortAddr(vaultGov.config.admin)}</span>
+                        </div>
+                        <div className="bp-kv">
+                          <span className="bp-kv-k">Guardian (pause / veto)</span>
+                          <span>{shortAddr(vaultGov.config.guardian)}</span>
+                        </div>
+                        <div className="bp-kv">
+                          <span className="bp-kv-k">Keeper</span>
+                          <span>{shortAddr(vaultGov.config.keeper)}</span>
+                        </div>
+                        <div className="bp-kv">
+                          <span className="bp-kv-k">Change timelock</span>
+                          <span>{(vaultGov.config.timelockSecs / 3600).toFixed(0)}h</span>
+                        </div>
+                        <div className="bp-kv">
+                          <span className="bp-kv-k">Max PnL per keeper attestation</span>
+                          <span>{fmtUsd(vaultGov.config.maxAttestedPnlUsdc, 0)}</span>
+                        </div>
+                        <div className="bp-kv">
+                          <span className="bp-kv-k">Status</span>
+                          <span className={vaultGov.config.paused ? "c-red" : "c-green"}>
+                            {vaultGov.config.paused ? "Paused (withdrawals still open)" : "Active"}
+                          </span>
+                        </div>
+                        <div className="bp-kv">
+                          <span className="bp-kv-k">Pending change</span>
+                          <span>
+                            {vaultGov.config.pending
+                              ? `Applies after ${new Date(vaultGov.config.pending.eta * 1000).toLocaleString()}`
+                              : "None"}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="c-low" style={{ fontSize: 12 }}>
+                        Vault not deployed on {vaultGov?.cluster ?? "this cluster"} yet. Once live, the admin is a Squads
+                        multisig, every config change waits out a 24h timelock, and a guardian can pause new risk
+                        while withdrawals stay open.
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1191,10 +1266,9 @@ export default function App() {
                       <thead>
                         <tr>
                           <th>Market</th>
-                          <th>PHX</th>
-                          <th>PAC</th>
-                          <th>BPK</th>
-                          <th>IMP</th>
+                          {positionVenues.map((v) => (
+                            <th key={v} title={VENUE_LABELS[v].name}>{VENUE_LABELS[v].short}</th>
+                          ))}
                           <th>Net Delta</th>
                           <th>Mark</th>
                           <th />
@@ -1202,26 +1276,20 @@ export default function App() {
                       </thead>
                       <tbody>
                         {openPositions.map((p) => {
-                          const bpk = p.backpackBase ?? 0;
-                          const imp = p.imperialBase ?? 0;
                           const net = p.netBase;
                           const fmtLeg = (v: number) =>
                             Math.abs(v) < 1e-6 ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(2)}`;
                           return (
                             <tr key={p.symbol}>
                               <td style={{ fontWeight: 700 }}>{p.symbol}</td>
-                              <td className={p.phoenixBase > 0 ? "c-green" : p.phoenixBase < 0 ? "c-red" : "c-low"}>
-                                {fmtLeg(p.phoenixBase)}
-                              </td>
-                              <td className={p.pacificaBase > 0 ? "c-green" : p.pacificaBase < 0 ? "c-red" : "c-low"}>
-                                {fmtLeg(p.pacificaBase)}
-                              </td>
-                              <td className={bpk > 0 ? "c-green" : bpk < 0 ? "c-red" : "c-low"}>
-                                {fmtLeg(bpk)}
-                              </td>
-                              <td className={imp > 0 ? "c-green" : imp < 0 ? "c-red" : "c-low"}>
-                                {fmtLeg(imp)}
-                              </td>
+                              {positionVenues.map((v) => {
+                                const leg = legOf(p, v);
+                                return (
+                                  <td key={v} className={leg > 0 ? "c-green" : leg < 0 ? "c-red" : "c-low"}>
+                                    {fmtLeg(leg)}
+                                  </td>
+                                );
+                              })}
                               <td style={{ fontWeight: 700 }}>
                                 {Math.abs(net) < 0.01 ? (
                                   <span className="c-green">0.00 (Hedged)</span>
@@ -1284,6 +1352,7 @@ export default function App() {
                         <tr>
                           <th>Time</th>
                           <th>Execution Summary</th>
+                          <th>Saved vs 1 venue</th>
                           <th>Solana Tx</th>
                         </tr>
                       </thead>
@@ -1291,7 +1360,14 @@ export default function App() {
                         {account.recentReceipts.slice(0, 8).map((r) => (
                           <tr key={r.id}>
                             <td className="c-low">{new Date(r.timestamp).toLocaleTimeString()}</td>
-                            <td>{r.summary}</td>
+                            <td>{r.summary.split(" · ")[0]}</td>
+                            <td className="c-green">
+                              {!r.savings
+                                ? "—"
+                                : r.savings.noSingleVenueCouldFill
+                                  ? "Only fillable split"
+                                  : `${r.savings.savedBps.toFixed(1)} bps · ${fmtUsd(r.savings.savedUsd)}`}
+                            </td>
                             <td>
                               {r.solanaTx ? (
                                 <a
@@ -1486,9 +1562,17 @@ export default function App() {
                     <span>{quote ? fmtUsd(quote.totalFeeUsd) : "—"}</span>
                   </div>
                   <div className="bp-kv">
-                    <span className="bp-kv-k">Price Improvement</span>
+                    <span className="bp-kv-k">
+                      {quote?.bestSingleVenue
+                        ? `Saved vs ${VENUE_LABELS[quote.bestSingleVenue].name} alone`
+                        : "Saved vs best single venue"}
+                    </span>
                     <span className="c-green">
-                      {quote ? `+${quote.savingsVsBestSingleBps.toFixed(2)} bps` : "—"}
+                      {!quote
+                        ? "—"
+                        : quote.bestSingleVenue === null && quote.filledSize > 0
+                          ? "No single venue fills this"
+                          : `${quote.savingsVsBestSingleBps.toFixed(1)} bps · ${fmtUsd(quote.savingsVsBestSingleUsd)}`}
                     </span>
                   </div>
                 </div>

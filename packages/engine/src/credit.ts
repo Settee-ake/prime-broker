@@ -73,9 +73,11 @@ export const COLLATERAL_ASSETS: CollateralAsset[] = ["USDC", "JitoSOL", "SOL", "
 export type CollateralBalances = Record<CollateralAsset, number>;
 
 export function createDefaultCollateralBalances(usdcUsd = 10_000): CollateralBalances {
+  // Live mode never seeds anything: collateral only comes from on-chain deposits.
+  const paper = process.env.PRIME_EXECUTION_MODE !== "live";
   return {
     USDC: usdcUsd,
-    JitoSOL: 25, // Pre-seeded with 25 JitoSOL so users immediately see multi-collateral staking + margin power
+    JitoSOL: paper ? 25 : 0, // Paper demo: pre-seeded JitoSOL to show multi-collateral margin
     SOL: 0,
     BTC: 0,
     ETH: 0,

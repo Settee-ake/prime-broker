@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  engine-and-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @prime-broker/engine build
+      - run: pnpm --filter @prime-broker/engine test
+      - run: pnpm --filter @prime-broker/web build
+
+  program:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: programs/prime-vault
+      - name: Unit tests (mainnet and devnet feature sets)
+        run: |
+          cargo test --manifest-path programs/prime-vault/Cargo.toml
+          cargo test --manifest-path programs/prime-vault/Cargo.toml --features devnet
+      - name: Install Solana toolchain
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      - name: Build mainnet SBF binary
+        run: |
+          cargo build-sbf --manifest-path programs/prime-vault/Cargo.toml
+          sha256sum programs/prime-vault/target/deploy/prime_vault.so | tee prime_vault.so.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prime_vault-mainnet
+          path: |
+            programs/prime-vault/target/deploy/prime_vault.so
+            prime_vault.so.sha256

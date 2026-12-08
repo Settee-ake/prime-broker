@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { mergeUnifiedBook } from "./book.js";
 import { computeMarginSummary, createEmptyPositions } from "./margin.js";
-import { computeSmartRoute } from "./router.js";
+import { computeSmartRoute, savingsReceipt } from "./router.js";
 import {
   VENUE_TAKER_FEE_BPS,
   type VenueBookSnapshot,
@@ -123,4 +123,20 @@ test("4-venue cross-venue margin netting unlocks 92.5% margin across Backpack + 
   assert.equal(summary.netNotionalUsd, 0);
   assert.equal(summary.hedgedNotionalUsd, 3_000);
   assert.equal(summary.capitalSavedPct, 92.5);
+});
+
+test("savings receipt names the best single venue and flags sizes no venue can fill alone", () => {
+  const phoenix = makeSnapshot("phoenix", [[60.0, 50]], [[60.05, 40], [60.25, 200]]);
+  const pacifica = makeSnapshot("pacifica", [[60.01, 50]], [[60.08, 60], [60.3, 200]]);
+  const unified = mergeUnifiedBook("SOL", phoenix, pacifica);
+
+  const r = savingsReceipt(computeSmartRoute(unified, "buy", 100));
+  assert.ok(r.bestSingleVenue === "phoenix" || r.bestSingleVenue === "pacifica");
+  assert.ok(r.savedBps > 0 && r.savedUsd > 0);
+  assert.equal(r.venuesUsed, 2);
+  assert.equal(r.noSingleVenueCouldFill, false);
+
+  const huge = savingsReceipt(computeSmartRoute(unified, "buy", 400));
+  assert.equal(huge.bestSingleVenue, null);
+  assert.equal(huge.noSingleVenueCouldFill, true);
 });
