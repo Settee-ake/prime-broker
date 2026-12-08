@@ -1,0 +1,114 @@
+# Deploys prime-vault to Solana devnet from CI (no laptop, no secrets).
+# A fresh program keypair and deployer are generated per run; the deployer is funded by the
+# devnet faucet. After init, upgrades are handed to DEVNET_ADMIN so the throwaway deployer
+# holds nothing. Admin, guardian and keeper are public keys only.
+name: Deploy prime-vault to devnet
+
+on:
+  workflow_dispatch:
+
+env:
+  DEVNET_RPC: https://api.devnet.solana.com
+  DEVNET_ADMIN: Hjcw2fV46LvcFbQdVKEWKMwUWENSNdyENmYavxtJD9Rk
+  DEVNET_KEEPER: 2VPZgdhC52Ygvn2EkZazsASvZwpzo1p2fjhwjjDGtRXo
+
+permissions:
+  contents: read
+  statuses: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: programs/prime-vault
+      - name: Install Solana toolchain
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      - name: Generate program and deployer keys
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          solana-keygen new --no-bip39-passphrase --silent -o "$RUNNER_TEMP/keys/program.json"
+          solana-keygen new --no-bip39-passphrase --silent -o "$RUNNER_TEMP/keys/deployer.json"
+          PROGRAM_ID=$(solana-keygen pubkey "$RUNNER_TEMP/keys/program.json")
+          echo "PROGRAM_ID=$PROGRAM_ID" >> "$GITHUB_ENV"
+          echo "DEPLOYER=$(solana-keygen pubkey "$RUNNER_TEMP/keys/deployer.json")" >> "$GITHUB_ENV"
+          sed -i "s/declare_id!(\"[^\"]*\")/declare_id!(\"$PROGRAM_ID\")/" programs/prime-vault/src/lib.rs
+          grep declare_id programs/prime-vault/src/lib.rs
+      - name: Build devnet SBF binary
+        run: |
+          cargo build-sbf --manifest-path programs/prime-vault/Cargo.toml --features devnet
+          ls -l programs/prime-vault/target/deploy/prime_vault.so
+      - name: Fund deployer from the devnet faucet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "Deployer: $DEPLOYER"
+          # Publish the address as a commit status so it can be funded by hand if the faucet is rate-limited.
+          gh api -X POST "repos/${{ github.repository }}/statuses/${{ github.sha }}" \
+            -f state=pending -f context=devnet-deployer -f description="Send 2 devnet SOL to $DEPLOYER" --silent || true
+          for i in $(seq 1 60); do
+            BAL=$(solana balance "$DEPLOYER" --url "$DEVNET_RPC" | cut -d' ' -f1)
+            echo "balance: $BAL SOL"
+            if awk "BEGIN{exit !($BAL >= 1.6)}"; then
+              gh api -X POST "repos/${{ github.repository }}/statuses/${{ github.sha }}" \
+                -f state=success -f context=devnet-deployer -f description="Funded $DEPLOYER" --silent || true
+              exit 0
+            fi
+            solana airdrop 1 "$DEPLOYER" --url "$DEVNET_RPC" || true
+            sleep 20
+          done
+          echo "Could not fund $DEPLOYER." >&2
+          exit 1
+      - name: Deploy
+        run: |
+          solana program deploy programs/prime-vault/target/deploy/prime_vault.so \
+            --program-id "$RUNNER_TEMP/keys/program.json" \
+            --keypair "$RUNNER_TEMP/keys/deployer.json" \
+            --upgrade-authority "$RUNNER_TEMP/keys/deployer.json" \
+            --url "$DEVNET_RPC"
+      - name: Initialize vault
+        env:
+          SOLANA_RPC_URL: ${{ env.DEVNET_RPC }}
+          PRIME_VAULT_PROGRAM_ID: ${{ env.PROGRAM_ID }}
+        run: |
+          pnpm --filter @prime-broker/engine vault:admin init \
+            --authority "$RUNNER_TEMP/keys/deployer.json" \
+            --admin "$DEVNET_ADMIN" --guardian "$DEVNET_ADMIN" --keeper "$DEVNET_KEEPER" \
+            --timelock 60 --max-pnl 2000
+      - name: Hand upgrades to the devnet admin
+        run: |
+          solana program set-upgrade-authority "$PROGRAM_ID" \
+            --new-upgrade-authority "$DEVNET_ADMIN" \
+            --skip-new-upgrade-authority-signer-check \
+            --keypair "$RUNNER_TEMP/keys/deployer.json" \
+            --url "$DEVNET_RPC"
+      - name: Status
+        env:
+          SOLANA_RPC_URL: ${{ env.DEVNET_RPC }}
+          PRIME_VAULT_PROGRAM_ID: ${{ env.PROGRAM_ID }}
+        run: |
+          pnpm --filter @prime-broker/engine vault:admin status
+          solana program show "$PROGRAM_ID" --url "$DEVNET_RPC" --keypair "$RUNNER_TEMP/keys/deployer.json"
+          {
+            echo "## prime-vault on devnet"
+            echo ""
+            echo "Program ID: \`$PROGRAM_ID\`"
+            echo ""
+            echo "https://explorer.solana.com/address/$PROGRAM_ID?cluster=devnet"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove keys
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"
