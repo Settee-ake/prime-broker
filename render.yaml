@@ -1,21 +1,22 @@
-# Render Blueprint: New > Blueprint > pick this repo. Fill the `sync: false` secrets in the dashboard.
+# Render Blueprint. One-click: https://render.com/deploy?repo=https://github.com/Settee-ake/prime-broker
+# Secrets marked `sync: false` are optional; leave blank for demo mode.
 services:
   - type: web
     name: solana-prime-broker
     runtime: docker
-    plan: starter            # needs a paid plan for the persistent disk below
+    plan: free               # free tier sleeps after ~15 min idle; first visit after that takes ~1 min
     dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health
     autoDeploy: true
-    disk:
-      name: prime-state
-      mountPath: /data
-      sizeGB: 1
     envVars:
       - key: PORT
         value: "8787"
+      # Free tier has no persistent disk: ledgers reset on redeploy. Set DATABASE_URL
+      # (e.g. a free Render/Neon Postgres) to keep them.
       - key: PRIME_STATE_FILE
-        value: /data/.prime-state.json
+        value: /tmp/.prime-state.json
+      - key: DATABASE_URL
+        sync: false
       - key: PRIME_AUTH_MODE
         value: demo          # switch to "enforce" once Privy is configured
       - key: HELIUS_API_KEY

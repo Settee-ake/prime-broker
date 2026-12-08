@@ -5,7 +5,7 @@ The `Dockerfile` builds both packages and runs the engine; state lives in `/data
 
 ## Option A: Render (easiest, Blueprint)
 
-1. Render dashboard → **New → Blueprint** → select `Settee-ake/prime-broker`. It reads `render.yaml`.
+1. Open **https://render.com/deploy?repo=https://github.com/Settee-ake/prime-broker** (or Render dashboard → **New → Blueprint** → select the repo). It reads `render.yaml` and uses the free plan.
 2. Fill the secrets it asks for (at minimum `HELIUS_API_KEY`; add `SOLANA_KEEPER_SECRET_KEY` for on-chain keeper txs).
 3. For Privy, set `VITE_PRIVY_APP_ID` (needed at **build** time; Render passes env vars as Docker build args) and `PRIVY_APP_SECRET`, then set `PRIME_AUTH_MODE=enforce`.
 4. Optional: Settings → Custom Domains.
