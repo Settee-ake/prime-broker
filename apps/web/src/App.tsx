@@ -623,8 +623,13 @@ export default function App() {
         {/* Top Bar (52px) */}
         <header className="bp-topbar">
           <div className="bp-topbar-left">
-            <div className="bp-logo" title="Solana Prime Broker" onClick={() => setCenterTab("chart")}>
-              P
+            <div className="bp-logo" title="Pennysia Prime" onClick={() => setCenterTab("chart")}>
+              <img
+                className="bp-logo-img"
+                src={theme === "dark" ? "/brand/pennysia-logo-dark-mode.svg" : "/brand/pennysia-logo-light-mode.svg"}
+                alt="Pennysia"
+              />
+              <span className="bp-logo-tag">Prime</span>
             </div>
             <nav className="bp-nav">
               {NAV_GROUPS.map((g) => (
@@ -1896,7 +1901,7 @@ export default function App() {
             Execution {health?.execution?.mode === "live" ? "live" : "paper"}
           </span>
           <span className="bp-footer-spacer" />
-          <span className="bp-footer-item c-low">Solana Prime Broker</span>
+          <span className="bp-footer-item c-low">Pennysia Prime</span>
         </footer>
       </div>
 

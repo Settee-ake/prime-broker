@@ -1,4 +1,4 @@
-# Solana Prime Broker
+# Pennysia Prime: Solana perps prime broker
 
 A consumer-ready **Hybrid Prime Broker** on Solana unifying live perpetual orderbook liquidity across **Phoenix Perps (Solana L1 Pinocchio CPI)** and **Pacifica (Ed25519 Agent-Key Omnibus)** under a single unified USDC margin vault.
 
