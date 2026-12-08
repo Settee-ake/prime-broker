@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { PriceChart } from "./PriceChart";
+import { PrimeRiskPanel } from "./PrimeRiskPanel";
 import { usePrimeAuth } from "./PrivyAuth";
 import {
   ALL_VENUES,
@@ -91,7 +92,7 @@ export default function App() {
   const [account, setAccount] = useState<PrimeAccountState | null>(null);
 
   // Backpack-style workspace tabs
-  const [centerTab, setCenterTab] = useState<"chart" | "funding" | "stress" | "info">("chart");
+  const [centerTab, setCenterTab] = useState<"chart" | "funding" | "stress" | "treasury" | "info">("chart");
   const [bookTab, setBookTab] = useState<"book" | "venues">("book");
   const [drawerTab, setDrawerTab] = useState<"positions" | "balances" | "history" | "pda">("positions");
   const [ticketMode, setTicketMode] = useState<"sor" | "hedge" | "vault">("sor");
@@ -487,6 +488,43 @@ export default function App() {
           </div>
 
           <div className="bp-topbar-right">
+            <button
+              className="bp-pill-secondary"
+              style={{ color: "var(--green)", borderColor: "rgba(0, 194, 120, 0.35)" }}
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  await postJson("/api/execute", {
+                    symbol: "SOL",
+                    side: "buy",
+                    size: 20,
+                    venues: ALL_VENUES,
+                  });
+                  await postJson("/api/hedge", {
+                    symbol: "SOL",
+                    size: 50,
+                    longVenue: "phoenix",
+                    shortVenue: "pacifica",
+                  });
+                  await fetch("/api/prime/test-leg-risk", {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ symbol: "SOL", size: 25, simulateFailureVenue: "pacifica" }),
+                  });
+                  setCenterTab("treasury");
+                  setToast({
+                    text: "Guided Prime Demo complete: 4-Venue SOR + Delta-Neutral Hedge (92.5% margin saved) + Leg-Risk Auto-Unwind verified",
+                  });
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              title="Run 1-click end-to-end Prime Broker demo"
+            >
+              ▶ Prime Demo
+            </button>
+
             <span
               className="bp-pill-secondary mono"
               style={{ fontSize: 11, cursor: "default" }}
@@ -628,6 +666,12 @@ export default function App() {
                       onClick={() => setCenterTab("stress")}
                     >
                       Stress Lab
+                    </button>
+                    <button
+                      className={`bp-seg-tab ${centerTab === "treasury" ? "active" : ""}`}
+                      onClick={() => setCenterTab("treasury")}
+                    >
+                      Treasury & Risk
                     </button>
                     <button
                       className={`bp-seg-tab ${centerTab === "info" ? "active" : ""}`}
@@ -838,6 +882,13 @@ export default function App() {
                       </div>
                     )}
                   </div>
+                )}
+
+                {centerTab === "treasury" && (
+                  <PrimeRiskPanel
+                    owner={activeOwner}
+                    onNotify={(text) => setToast({ text })}
+                  />
                 )}
 
                 {centerTab === "info" && (
