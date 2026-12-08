@@ -208,22 +208,22 @@ body {
 @keyframes obSizePulseUp {
   0% {
     color: var(--green);
-    transform: translateX(-2px);
+    background-color: rgba(0, 194, 120, 0.12);
   }
   100% {
     color: var(--text-high);
-    transform: translateX(0);
+    background-color: transparent;
   }
 }
 
 @keyframes obSizePulseDown {
   0% {
     color: var(--red);
-    transform: translateX(2px);
+    background-color: rgba(253, 75, 78, 0.12);
   }
   100% {
     color: var(--text-high);
-    transform: translateX(0);
+    background-color: transparent;
   }
 }
 
@@ -246,11 +246,13 @@ body {
 }
 
 .ob-size-up {
-  animation: obSizePulseUp 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: obSizePulseUp 700ms ease-out;
+  border-radius: 3px;
 }
 
 .ob-size-down {
-  animation: obSizePulseDown 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: obSizePulseDown 700ms ease-out;
+  border-radius: 3px;
 }
 
 /* Clean custom thin scrollbars */
@@ -269,51 +271,6 @@ body {
   background: var(--text-low);
 }
 
-/* Prime Portfolio Hero Strip (flat institutional surface, no AI gradient) */
-.bp-prime-hero {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 9px 14px;
-  flex-wrap: wrap;
-}
-
-.bp-hero-metrics {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  flex-wrap: wrap;
-}
-
-.bp-hero-metric {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding-right: 18px;
-  border-right: 1px solid var(--border-subtle);
-}
-
-.bp-hero-metric:last-child {
-  border-right: none;
-  padding-right: 0;
-}
-
-.bp-hero-label {
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-low);
-}
-
-.bp-hero-val {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--text-high);
-  transition: color 180ms ease;
-}
-
 .bp-tick-arrow {
   display: inline-block;
   font-size: 9px;
@@ -326,35 +283,12 @@ body {
   animation: fadeSlideIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* App Shell — Backpack Exchange 2-tier layout (Left Rail + Main) */
+/* App Shell: single column, top navigation only (no sidebar) */
 .bp-shell {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-height: 100vh;
   background: var(--bg-l0);
-}
-
-/* Left Icon Sidebar */
-.bp-rail {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 6px;
-  background: var(--bg-l0);
-  position: sticky;
-  top: 0;
-  height: 100vh;
-  z-index: 20;
-}
-
-.bp-rail-top,
-.bp-rail-bottom {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
 }
 
 .bp-logo {
@@ -375,39 +309,6 @@ body {
 
 .bp-logo:hover {
   transform: scale(1.06);
-}
-
-.bp-rail-btn {
-  width: 48px;
-  padding: 8px 4px;
-  border-radius: 10px;
-  border: none;
-  background: transparent;
-  color: var(--text-med);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  font-size: 10px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, transform 120ms ease;
-}
-
-.bp-rail-btn:hover {
-  background: var(--bg-l1);
-  color: var(--text-high);
-}
-
-.bp-rail-btn.active {
-  background: var(--bg-l1);
-  color: var(--text-high);
-  font-weight: 600;
-  box-shadow: var(--shadow-card);
-}
-
-.bp-rail-btn:active {
-  transform: scale(0.95);
 }
 
 /* Main Content Area */
@@ -586,8 +487,9 @@ body {
   justify-content: space-between;
   padding: 10px 16px;
   gap: 18px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow: visible;
+  position: relative;
+  z-index: 5;
 }
 
 .bp-ticker-card::-webkit-scrollbar {
@@ -762,6 +664,9 @@ body {
   display: flex;
   flex-direction: column;
   height: 100%;
+  overflow: visible;
+  position: relative;
+  z-index: 4;
 }
 
 .bp-book-cols {
@@ -825,10 +730,12 @@ body {
   top: 1px;
   bottom: 1px;
   right: 0;
+  width: 100%;
   border-radius: 3px;
   pointer-events: none;
-  will-change: width;
-  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+  transform-origin: right center;
+  will-change: transform;
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .bp-book-row:active {
@@ -1492,9 +1399,6 @@ body {
   .bp-shell {
     grid-template-columns: 1fr;
   }
-  .bp-rail {
-    display: none;
-  }
   .bp-main {
     padding: 0 8px 8px;
   }
@@ -1535,4 +1439,340 @@ body {
 }
 @media (max-width: 1100px) {
   .bp-nav-btn { padding: 6px 8px; font-size: 12.5px; }
+}
+
+/* ---------- Market header ---------- */
+.bp-pair-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bp-chevron {
+  font-size: 10px;
+  color: var(--text-low);
+  transition: transform 160ms ease;
+}
+
+.open > .bp-chevron {
+  transform: rotate(180deg);
+}
+
+.bp-color-ease {
+  transition: color 400ms ease;
+}
+
+/* ---------- Venue dropdown ---------- */
+.bp-venue-menu-anchor {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.bp-venue-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px 4px 6px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.bp-venue-trigger:hover,
+.bp-venue-trigger.open {
+  background: var(--bg-l2);
+  border-color: var(--border-subtle);
+}
+
+.bp-logo-stack {
+  display: flex;
+}
+
+.bp-logo-stack img {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 2px solid var(--bg-l1);
+  background: var(--bg-l3);
+  object-fit: cover;
+  margin-left: -6px;
+}
+
+.bp-logo-stack img:first-child {
+  margin-left: 0;
+}
+
+.bp-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-l2);
+  color: var(--text-med);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 150ms ease, border-color 150ms ease;
+}
+
+.bp-filter-btn:hover,
+.bp-filter-btn.open {
+  color: var(--text-high);
+  border-color: var(--border-med);
+}
+
+.bp-venue-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 340px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--bg-l1);
+  border: 1px solid var(--border-med);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+  z-index: 50;
+  animation: fadeSlideIn 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.bp-venue-menu.right {
+  left: auto;
+  right: 0;
+}
+
+.bp-venue-menu-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 8px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-high);
+}
+
+.bp-link-btn {
+  border: none;
+  background: none;
+  color: var(--text-low);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bp-link-btn:hover {
+  color: var(--text-high);
+}
+
+.bp-venue-menu-cols,
+.bp-venue-menu-row {
+  display: grid;
+  grid-template-columns: 1.6fr 0.9fr 0.9fr 0.9fr;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 8px;
+  font-size: 11.5px;
+}
+
+.bp-venue-menu-cols {
+  font-size: 10.5px;
+  color: var(--text-low);
+  padding-top: 0;
+}
+
+.bp-venue-menu-cols span:not(:first-child),
+.bp-venue-menu-row > span:not(:first-child) {
+  text-align: right;
+  justify-content: flex-end;
+}
+
+.bp-venue-menu-row {
+  width: 100%;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-high);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+}
+
+.bp-venue-menu-row.toggle {
+  cursor: pointer;
+}
+
+.bp-venue-menu-row.toggle:hover {
+  background: var(--row-hover);
+}
+
+.bp-venue-menu-row.off {
+  opacity: 0.45;
+}
+
+.bp-venue-menu-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.bp-venue-menu-lat {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-med);
+}
+
+.bp-check {
+  width: 13px;
+  height: 13px;
+  border-radius: 4px;
+  border: 1.5px solid var(--border-med);
+  flex-shrink: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.bp-check.on {
+  background: var(--text-high);
+  border-color: var(--text-high);
+  box-shadow: inset 0 0 0 2px var(--bg-l1);
+}
+
+/* ---------- Order book ---------- */
+.bp-book-mid-px {
+  font-size: 15px;
+  font-weight: 700;
+  transition: color 400ms ease;
+}
+
+.bp-book-row .px-cell,
+.bp-book-row > span {
+  transition: color 250ms ease;
+}
+
+/* ---------- Chart ---------- */
+.bp-chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+}
+
+.bp-chart-legend b {
+  color: var(--text-high);
+  font-weight: 600;
+}
+
+.bp-chart-sym {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-high);
+}
+
+.bp-chart-stage {
+  position: relative;
+  flex: 1;
+  min-height: 300px;
+}
+
+.bp-chart-host {
+  position: absolute;
+  inset: 0;
+}
+
+.bp-chart-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.bp-chart-source {
+  font-size: 10.5px;
+  padding-top: 6px;
+}
+
+/* ---------- Prime account card (order panel) ---------- */
+.bp-account-card {
+  margin-top: auto;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg-l2);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.bp-account-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.bp-account-head .mono {
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.bp-account-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  row-gap: 6px;
+  column-gap: 10px;
+  font-size: 11.5px;
+}
+
+.bp-account-grid > span:nth-child(even) {
+  text-align: right;
+  font-weight: 600;
+}
+
+/* ---------- Mini footer ---------- */
+.bp-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 28px;
+  margin: 0 -10px -10px;
+  padding: 0 16px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-l0);
+  font-size: 11px;
+  color: var(--text-med);
+}
+
+.bp-footer-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.bp-footer-spacer {
+  flex: 1;
+}
+
+/* Several venue marks are white; give them a dark tile on the light theme. */
+[data-theme="light"] .bp-venue-logo-xs,
+[data-theme="light"] .bp-venue-logo,
+[data-theme="light"] .bp-logo-stack img {
+  background: #14151b;
+  border-radius: 4px;
 }

@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PublicKey, Transaction } from "@solana/web3.js";
-import { WebSocketServer } from "ws";
+import { WebSocketServer, type WebSocket } from "ws";
 
 import { AccountStore, type StoredUserLedger } from "./accountStore.js";
 import { verifyPrivyAuthHeader } from "./auth.js";
@@ -29,7 +29,7 @@ import { venueListsMarket } from "./feeds/listings.js";
 import { fetchVelocityBook } from "./feeds/velocity.js";
 import { fetchFundingArbScanner } from "./feeds/funding.js";
 import { fetchImperialBook } from "./feeds/imperial.js";
-import { fetchMarketKlines, type KlineInterval } from "./feeds/klines.js";
+import { fetchCompositeKlines, type KlineInterval } from "./feeds/klines.js";
 import { fetchPacificaBook } from "./feeds/pacifica.js";
 import { fetchPhoenixBook } from "./feeds/phoenix.js";
 import { computeMarginSummary, getVenueLeg, netVenueBase, setVenueLeg } from "./margin.js";
@@ -232,7 +232,28 @@ const SECONDARY_MARKETS: MarketSymbol[] = SUPPORTED_MARKETS.filter(
 );
 let pollCycle = 0;
 
-async function refreshMarket(symbol: MarketSymbol) {
+const lastRefreshAt = new Map<MarketSymbol, number>();
+const inflightRefresh = new Map<MarketSymbol, Promise<void>>();
+
+/** Refresh one market; concurrent callers share the same in-flight request. */
+function refreshMarket(symbol: MarketSymbol): Promise<void> {
+  const running = inflightRefresh.get(symbol);
+  if (running) return running;
+  const p = fetchMarket(symbol).finally(() => {
+    lastRefreshAt.set(symbol, Date.now());
+    inflightRefresh.delete(symbol);
+  });
+  inflightRefresh.set(symbol, p);
+  return p;
+}
+
+/** Skip markets the fast loop refreshed moments ago. */
+function refreshIfStale(symbol: MarketSymbol): Promise<void> {
+  const age = Date.now() - (lastRefreshAt.get(symbol) ?? 0);
+  return age < POLL_INTERVAL_MS / 2 ? Promise.resolve() : refreshMarket(symbol);
+}
+
+async function fetchMarket(symbol: MarketSymbol) {
   // Newer venues are only polled for markets they actually list.
   const listed = (
     venue: VenueId,
@@ -266,7 +287,7 @@ async function refreshMarket(symbol: MarketSymbol) {
 
 async function refreshAllBooks(forceAll = false) {
   pollCycle += 1;
-  await Promise.all(CORE_MARKETS.map((s) => refreshMarket(s)));
+  await Promise.all(CORE_MARKETS.map((s) => refreshIfStale(s)));
   if (forceAll) {
     for (let i = 0; i < SECONDARY_MARKETS.length; i += 4) {
       await Promise.all(
@@ -278,8 +299,8 @@ async function refreshAllBooks(forceAll = false) {
     const idxA = (pollCycle * 2) % SECONDARY_MARKETS.length;
     const idxB = (pollCycle * 2 + 1) % SECONDARY_MARKETS.length;
     await Promise.all([
-      refreshMarket(SECONDARY_MARKETS[idxA]),
-      refreshMarket(SECONDARY_MARKETS[idxB]),
+      refreshIfStale(SECONDARY_MARKETS[idxA]),
+      refreshIfStale(SECONDARY_MARKETS[idxB]),
     ]);
   }
 }
@@ -388,8 +409,8 @@ app.get("/api/klines", async (req, res) => {
   if (!SUPPORTED_MARKETS.includes(symbol)) {
     return res.status(400).json({ error: `Unsupported symbol ${symbol}` });
   }
-  const candles = await fetchMarketKlines(symbol, interval, 60);
-  res.json({ symbol, interval, candles });
+  const { candles, sources } = await fetchCompositeKlines(symbol, interval, 120);
+  res.json({ symbol, interval, candles, sources });
 });
 
 app.post("/api/tx/build-deposit", async (req, res) => {
@@ -1384,7 +1405,101 @@ if (existsSync(path.join(WEB_DIST_DIR, "index.html"))) {
 }
 
 const server = createServer(app);
-const wss = new WebSocketServer({ server, path: "/ws" });
+const wss = new WebSocketServer({ server, path: "/ws", perMessageDeflate: false });
+
+/**
+ * Streaming model: each client subscribes to one market. Subscribed ("hot")
+ * markets are re-polled every HOT_POLL_INTERVAL_MS and pushed only when the
+ * book changed; everything else rides the slower background cycle. Payloads
+ * carry the top of the consolidated book, not all 24 markets.
+ */
+const HOT_POLL_INTERVAL_MS = Number(process.env.HOT_POLL_INTERVAL_MS ?? 1000);
+const STREAM_DEPTH = 24;
+const clientSymbol = new Map<WebSocket, MarketSymbol>();
+const lastSentSig = new WeakMap<WebSocket, string>();
+const framed = new Map<MarketSymbol, { at: number; sig: string; payload: string }>();
+
+function streamBook(book: UnifiedBook): UnifiedBook {
+  const venues = Object.fromEntries(
+    Object.entries(book.venues).map(([v, snap]) => [v, { ...snap, bids: [], asks: [] }])
+  ) as unknown as UnifiedBook["venues"];
+  return {
+    ...book,
+    bids: book.bids.slice(0, STREAM_DEPTH),
+    asks: book.asks.slice(0, STREAM_DEPTH),
+    venues,
+  };
+}
+
+/** Serialize once per book version; the signature ignores timestamps so unchanged books are not re-sent. */
+function frameFor(symbol: MarketSymbol) {
+  const book = books.get(symbol);
+  if (!book) return null;
+  const hit = framed.get(symbol);
+  if (hit && hit.at === book.updatedAt) return hit;
+  const lv = (l: { price: number; size: number; venue: string }) => `${l.price}:${l.size}:${l.venue}`;
+  const sig = [
+    book.bids.slice(0, STREAM_DEPTH).map(lv).join(","),
+    book.asks.slice(0, STREAM_DEPTH).map(lv).join(","),
+    Object.values(book.venues).map((v) => (v.healthy ? 1 : 0)).join(""),
+  ].join("|");
+  const frame = {
+    at: book.updatedAt,
+    sig,
+    payload: JSON.stringify({ type: "book", symbol, book: streamBook(book) }),
+  };
+  framed.set(symbol, frame);
+  return frame;
+}
+
+function sendBook(client: WebSocket, symbol: MarketSymbol, force = false) {
+  const frame = frameFor(symbol);
+  if (!frame || client.readyState !== 1) return;
+  const key = `${symbol}#${frame.sig}`;
+  if (!force && lastSentSig.get(client) === key) return;
+  lastSentSig.set(client, key);
+  client.send(frame.payload);
+}
+
+function marksSnapshot(): Partial<Record<MarketSymbol, number>> {
+  const mids: Partial<Record<MarketSymbol, number>> = {};
+  for (const [sym, b] of books.entries()) if (b.midPrice > 0) mids[sym] = b.midPrice;
+  return mids;
+}
+
+wss.on("connection", (client) => {
+  clientSymbol.set(client, "SOL");
+  sendBook(client, "SOL", true);
+  client.send(JSON.stringify({ type: "account", account: getAccountSnapshot(), mids: marksSnapshot() }));
+  client.on("message", (raw) => {
+    try {
+      const msg = JSON.parse(String(raw)) as { type?: string; symbol?: string };
+      const sym = String(msg.symbol ?? "").toUpperCase() as MarketSymbol;
+      if (msg.type === "subscribe" && SUPPORTED_MARKETS.includes(sym)) {
+        clientSymbol.set(client, sym);
+        sendBook(client, sym, true);
+        if (!books.has(sym)) void refreshMarket(sym).then(() => sendBook(client, sym, true));
+      }
+    } catch {
+      // ignore malformed client frames
+    }
+  });
+  client.on("close", () => clientSymbol.delete(client));
+});
+
+function hotSymbols(): MarketSymbol[] {
+  return [...new Set(clientSymbol.values())];
+}
+
+async function hotLoop() {
+  const started = Date.now();
+  const hot = hotSymbols();
+  if (hot.length > 0) {
+    await Promise.all(hot.map((sym) => refreshMarket(sym))).catch(() => {});
+    for (const [client, sym] of clientSymbol) sendBook(client, sym);
+  }
+  setTimeout(hotLoop, Math.max(100, HOT_POLL_INTERVAL_MS - (Date.now() - started)));
+}
 
 function broadcastTick() {
   // Continuous automated liquidation keeper sweep on every live mark tick
@@ -1396,14 +1511,12 @@ function broadcastTick() {
   );
   if (wss.clients.size === 0) return;
   const payload = JSON.stringify({
-    type: "tick",
-    books: Object.fromEntries(books.entries()),
+    type: "account",
     account: getAccountSnapshot(),
+    mids: marksSnapshot(),
   });
   for (const client of wss.clients) {
-    if (client.readyState === 1) {
-      client.send(payload);
-    }
+    if (client.readyState === 1) client.send(payload);
   }
 }
 
@@ -1445,10 +1558,14 @@ async function start() {
   setInterval(() => {
     runSolvencyEpoch().catch((err) => console.warn("[solvency] epoch failed:", err));
   }, SOLVENCY_EPOCH_MS);
-  setInterval(async () => {
-    await refreshAllBooks(false);
+  const backgroundLoop = async () => {
+    const started = Date.now();
+    await refreshAllBooks(false).catch((err) => console.warn("[books] refresh failed:", err));
     broadcastTick();
-  }, POLL_INTERVAL_MS);
+    setTimeout(backgroundLoop, Math.max(250, POLL_INTERVAL_MS - (Date.now() - started)));
+  };
+  setTimeout(backgroundLoop, POLL_INTERVAL_MS);
+  setTimeout(hotLoop, HOT_POLL_INTERVAL_MS);
 
   const authMode = resolveAuthMode();
   if (authMode === "enforce" && !process.env.PRIVY_APP_SECRET) {
