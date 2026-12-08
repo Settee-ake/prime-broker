@@ -1,4 +1,5 @@
 import { SUPPORTED_MARKETS, type VenueId } from "../types.js";
+import { fetchBulletPremiumIndex, type BulletPremiumIndexRow } from "./bullet.js";
 
 const PHOENIX_API_BASE =
   process.env.PHOENIX_API_BASE ?? "https://perp-api.phoenix.trade";
@@ -21,6 +22,10 @@ export interface FundingArbOpportunity {
   pacificaAprPct: number;
   backpackHourlyPct: number | null;
   backpackAprPct: number | null;
+  /** Bullet mark and hourly funding (null when Bullet doesn't list the market). */
+  bulletMark?: number | null;
+  bulletHourlyPct?: number | null;
+  bulletAprPct?: number | null;
   spreadAprPct: number;
   longVenue: VenueId;
   shortVenue: VenueId;
@@ -72,7 +77,7 @@ export async function fetchFundingArbScanner(
   }
 
   // Fetch Pacifica & Backpack in bulk (1 call each) and Phoenix per-market in gentle parallel batches
-  const [pacificaRes, backpackRes] = await Promise.all([
+  const [pacificaRes, backpackRes, bulletRes] = await Promise.all([
     fetch(`${PACIFICA_API_BASE}/info/prices`, {
       headers: { Accept: "application/json" },
       signal: AbortSignal.timeout(6000),
@@ -85,7 +90,13 @@ export async function fetchFundingArbScanner(
     })
       .then((r) => (r.ok ? r.json() : []))
       .catch(() => []),
+    fetchBulletPremiumIndex().catch((): BulletPremiumIndexRow[] => []),
   ]);
+
+  const bltMap = new Map<string, BulletPremiumIndexRow>();
+  for (const row of bulletRes) {
+    bltMap.set(row.symbol.replace(/-USD$/, "").toUpperCase(), row);
+  }
 
   const phxMap = new Map<string, PhoenixMarketRow>();
   for (let i = 0; i < symbols.length; i += 6) {
@@ -160,6 +171,14 @@ export async function fetchFundingArbScanner(
     if (backpackAprPct !== null && Number.isFinite(backpackAprPct) && backpackMark && backpackMark > 0) {
       candidates.push({ venue: "backpack", apr: backpackAprPct });
     }
+    // Bullet `lastFundingRate` is a decimal rate settled hourly
+    const blt = bltMap.get(key);
+    const bulletMark = blt ? Number(blt.markPrice) || null : null;
+    const bulletHourlyPct = blt ? Number(blt.lastFundingRate ?? 0) * 100 : null;
+    const bulletAprPct = bulletHourlyPct !== null ? bulletHourlyPct * 24 * 365 : null;
+    if (bulletAprPct !== null && Number.isFinite(bulletAprPct) && bulletMark && bulletMark > 0) {
+      candidates.push({ venue: "bullet", apr: bulletAprPct });
+    }
     if (candidates.length < 2) continue;
 
     candidates.sort((a, b) => a.apr - b.apr);
@@ -195,6 +214,9 @@ export async function fetchFundingArbScanner(
       pacificaAprPct,
       backpackHourlyPct,
       backpackAprPct,
+      bulletMark,
+      bulletHourlyPct,
+      bulletAprPct,
       spreadAprPct,
       longVenue,
       shortVenue,

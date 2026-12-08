@@ -1,4 +1,4 @@
-import { createEmptyPositions, computeMarginSummary } from "./margin.js";
+import { createEmptyPositions, computeMarginSummary, getVenueLeg } from "./margin.js";
 import type { StoredUserLedger } from "./accountStore.js";
 import { ALL_VENUES, type MarketSymbol, type VenueId } from "./types.js";
 
@@ -59,12 +59,9 @@ export interface PrimeRiskSnapshot {
 }
 
 export class PrimeRiskEngine {
-  private omnibusBalances: Record<VenueId, number> = {
-    phoenix: 25_000,
-    pacifica: 25_000,
-    backpack: 25_000,
-    imperial: 25_000,
-  };
+  private omnibusBalances: Record<VenueId, number> = Object.fromEntries(
+    ALL_VENUES.map((v) => [v, 25_000])
+  ) as Record<VenueId, number>;
   private lastRebalanceAt: number | null = null;
   private rebalanceHistory: TreasurySnapshot["rebalanceHistory"] = [];
 
@@ -98,21 +95,18 @@ export class PrimeRiskEngine {
     ledgers: StoredUserLedger[],
     marks: Partial<Record<MarketSymbol, number>>
   ): TreasurySnapshot {
-    const venueNotional: Record<VenueId, number> = {
-      phoenix: 0,
-      pacifica: 0,
-      backpack: 0,
-      imperial: 0,
-    };
+    const venueNotional = Object.fromEntries(ALL_VENUES.map((v) => [v, 0])) as Record<
+      VenueId,
+      number
+    >;
 
     for (const ledger of ledgers) {
       for (const [sym, pos] of Object.entries(ledger.positions)) {
         const mark = marks[sym as MarketSymbol] ?? 0;
         if (mark <= 0 || !pos) continue;
-        venueNotional.phoenix += Math.abs(pos.phoenixBase) * mark;
-        venueNotional.pacifica += Math.abs(pos.pacificaBase) * mark;
-        venueNotional.backpack += Math.abs(pos.backpackBase ?? 0) * mark;
-        venueNotional.imperial += Math.abs(pos.imperialBase ?? 0) * mark;
+        for (const v of ALL_VENUES) {
+          venueNotional[v] += Math.abs(getVenueLeg(pos, v).base) * mark;
+        }
       }
     }
 

@@ -1,9 +1,11 @@
 import {
+  ALL_VENUES,
   type CrossVenuePosition,
   type MarginSummary,
   type MarketSymbol,
   MARKET_IDS,
   SUPPORTED_MARKETS,
+  type VenueId,
 } from "./types.js";
 
 /** Mirrors `programs/prime-vault/src/margin.rs` parameters */
@@ -37,9 +39,36 @@ export function createEmptyPositions(): Record<MarketSymbol, CrossVenuePosition>
   ) as Record<MarketSymbol, CrossVenuePosition>;
 }
 
+type LegFields = Record<string, number | undefined>;
+
+/** Reads one venue's leg (`<venue>Base` / `<venue>Entry`) off a cross-venue position. */
+export function getVenueLeg(
+  pos: CrossVenuePosition,
+  venue: VenueId
+): { base: number; entry: number } {
+  const p = pos as unknown as LegFields;
+  return { base: p[`${venue}Base`] ?? 0, entry: p[`${venue}Entry`] ?? 0 };
+}
+
+export function setVenueLeg(
+  pos: CrossVenuePosition,
+  venue: VenueId,
+  base: number,
+  entry: number
+) {
+  const p = pos as unknown as LegFields;
+  p[`${venue}Base`] = base;
+  p[`${venue}Entry`] = entry;
+}
+
+/** Net base across every venue leg. */
+export function netVenueBase(pos: CrossVenuePosition): number {
+  return ALL_VENUES.reduce((s, v) => s + getVenueLeg(pos, v).base, 0);
+}
+
 /**
  * Multi-venue cross-margin net-delta engine mirroring on-chain `compute_margin_summary`.
- * Nets offsetting long/short exposure across Phoenix, Pacifica, Backpack, and Imperial.
+ * Nets offsetting long/short exposure across every integrated venue.
  */
 export function computeMarginSummary(
   collateralUsd: number,
@@ -55,39 +84,28 @@ export function computeMarginSummary(
   for (const symbol of SUPPORTED_MARKETS) {
     const pos = positions[symbol];
     if (!pos) continue;
-    pos.backpackBase = pos.backpackBase ?? 0;
-    pos.imperialBase = pos.imperialBase ?? 0;
-    pos.backpackEntry = pos.backpackEntry ?? 0;
-    pos.imperialEntry = pos.imperialEntry ?? 0;
 
     const mark = marks[symbol] ?? pos.markPrice;
     pos.markPrice = mark;
 
-    const phxNotional = pos.phoenixBase * mark;
-    const pacNotional = pos.pacificaBase * mark;
-    const bpxNotional = pos.backpackBase * mark;
-    const impNotional = pos.imperialBase * mark;
-
-    const phxUpnl =
-      pos.phoenixBase !== 0 ? pos.phoenixBase * (mark - pos.phoenixEntry) : 0;
-    const pacUpnl =
-      pos.pacificaBase !== 0 ? pos.pacificaBase * (mark - pos.pacificaEntry) : 0;
-    const bpxUpnl =
-      pos.backpackBase !== 0 ? pos.backpackBase * (mark - pos.backpackEntry) : 0;
-    const impUpnl =
-      pos.imperialBase !== 0 ? pos.imperialBase * (mark - pos.imperialEntry) : 0;
-
-    pos.netBase =
-      pos.phoenixBase + pos.pacificaBase + pos.backpackBase + pos.imperialBase;
-    const gross =
-      Math.abs(phxNotional) +
-      Math.abs(pacNotional) +
-      Math.abs(bpxNotional) +
-      Math.abs(impNotional);
-    const net = Math.abs(phxNotional + pacNotional + bpxNotional + impNotional);
+    let gross = 0;
+    let signedNotional = 0;
+    let upnl = 0;
+    let netBase = 0;
+    for (const venue of ALL_VENUES) {
+      const { base, entry } = getVenueLeg(pos, venue);
+      if (base === 0) continue;
+      const notional = base * mark;
+      gross += Math.abs(notional);
+      signedNotional += notional;
+      upnl += base * (mark - entry);
+      netBase += base;
+    }
+    const net = Math.abs(signedNotional);
     const hedged = (gross - net) / 2;
+    pos.netBase = netBase;
     pos.hedgedBase = mark > 0 ? hedged / mark : 0;
-    pos.unrealizedPnlUsd = phxUpnl + pacUpnl + bpxUpnl + impUpnl;
+    pos.unrealizedPnlUsd = upnl;
 
     unrealizedPnlUsd += pos.unrealizedPnlUsd;
     grossNotionalUsd += gross;

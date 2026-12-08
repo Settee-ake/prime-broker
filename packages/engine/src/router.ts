@@ -53,7 +53,8 @@ function walkSingleVenue(
 
 /**
  * Smart Order Router: walks the consolidated fee-adjusted L2 orderbook across
- * all integrated Solana perp venues (Phoenix, Pacifica, Backpack, Imperial)
+ * all integrated Solana perp venues (Phoenix, Pacifica, Backpack, Imperial,
+ * Bullet, Velocity, Jupiter Perps, GMTrade)
  * to minimize all-in execution cost (price + taker fee + impact).
  */
 export function computeSmartRoute(
@@ -79,12 +80,9 @@ export function computeSmartRoute(
   const accum: Record<
     VenueId,
     { size: number; rawNotional: number; effNotional: number }
-  > = {
-    phoenix: { size: 0, rawNotional: 0, effNotional: 0 },
-    pacifica: { size: 0, rawNotional: 0, effNotional: 0 },
-    backpack: { size: 0, rawNotional: 0, effNotional: 0 },
-    imperial: { size: 0, rawNotional: 0, effNotional: 0 },
-  };
+  > = Object.fromEntries(
+    ALL_VENUES.map((v) => [v, { size: 0, rawNotional: 0, effNotional: 0 }])
+  ) as Record<VenueId, { size: number; rawNotional: number; effNotional: number }>;
 
   let remaining = Math.max(0, requestedSize);
   for (const lv of levels) {

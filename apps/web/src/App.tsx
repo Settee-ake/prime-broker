@@ -412,10 +412,9 @@ export default function App() {
     if (!account) return [];
     return Object.values(account.positions).filter(
       (p) =>
-        Math.abs(p.phoenixBase) > 1e-6 ||
-        Math.abs(p.pacificaBase) > 1e-6 ||
-        Math.abs(p.backpackBase ?? 0) > 1e-6 ||
-        Math.abs(p.imperialBase ?? 0) > 1e-6
+        ALL_VENUES.some(
+          (v) => Math.abs(((p as unknown as Record<string, number | undefined>)[`${v}Base`]) ?? 0) > 1e-6
+        )
     );
   }, [account]);
 
@@ -1362,7 +1361,7 @@ export default function App() {
                         {openPositions.map((p) => {
                           const bpk = p.backpackBase ?? 0;
                           const imp = p.imperialBase ?? 0;
-                          const net = p.phoenixBase + p.pacificaBase + bpk + imp;
+                          const net = p.netBase;
                           const fmtLeg = (v: number) =>
                             Math.abs(v) < 1e-6 ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(2)}`;
                           return (
