@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import bs58 from "bs58";
 import {
   Connection,
   Keypair,
@@ -427,7 +428,9 @@ export async function executePacificaLeg(params: {
   size: number;
 }): Promise<PacificaLiveOrderResult> {
   const endpoint =
-    process.env.PACIFICA_TESTNET_API ?? "https://test-api.pacifica.fi/api/v1";
+    process.env.PACIFICA_API_BASE ??
+    process.env.PACIFICA_TESTNET_API ??
+    "https://test-api.pacifica.fi/api/v1";
   const agentPrivateKey = process.env.PACIFICA_AGENT_PRIVATE_KEY;
   const account = process.env.PACIFICA_ACCOUNT;
 
@@ -439,10 +442,16 @@ export async function executePacificaLeg(params: {
     };
   }
 
+  // A Solana base58 secret key embeds the Ed25519 public key in its last 32 bytes,
+  // so the single key Pacifica's UI generates is enough — PACIFICA_AGENT_WALLET is optional.
+  const agentWallet =
+    process.env.PACIFICA_AGENT_WALLET ??
+    Keypair.fromSecretKey(bs58.decode(agentPrivateKey)).publicKey.toBase58();
+
   const signed = signPacificaRequest({
     type: "create_market_order",
     account,
-    agentWallet: process.env.PACIFICA_AGENT_WALLET,
+    agentWallet,
     secretKeyBase58: agentPrivateKey,
     data: {
       symbol: params.symbol.toUpperCase(),
