@@ -12,7 +12,23 @@ interface VenueTreasuryStatus {
   status: "healthy" | "watch" | "rebalance_needed";
   recommendedDeltaUsd: number;
   liveExecutionConfigured: boolean;
+  capUsd: number;
+  headroomUsd: number;
+  capUtilizationPct: number;
+  custody: {
+    kind: "onchain_program" | "onchain_account" | "venue_subaccount" | "exchange_account";
+    heldIn: string;
+    controlledBy: string;
+    tradingKeyCanWithdraw: boolean;
+  };
 }
+
+const CUSTODY_LABEL: Record<VenueTreasuryStatus["custody"]["kind"], string> = {
+  onchain_program: "On-chain, program-controlled",
+  onchain_account: "On-chain account",
+  venue_subaccount: "Venue sub-account",
+  exchange_account: "Exchange custody",
+};
 
 interface TreasurySnapshot {
   totalOmnibusCollateralUsd: number;
@@ -230,9 +246,9 @@ export function PrimeRiskPanel(props: {
       <div style={{ background: "var(--bg-elevated)", border: "1px solid var(--border)", borderRadius: 8, padding: 10 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
           <div>
-            <div style={{ fontWeight: 700, fontSize: 12.5 }}>4-Venue Omnibus Collateral & Margin Utilization</div>
+            <div style={{ fontWeight: 700, fontSize: 12.5 }}>Custody map & venue caps</div>
             <div className="c-low" style={{ fontSize: 11 }}>
-              Prevents isolated venue liquidations by balancing omnibus USDC across Phoenix, Pacifica, Backpack & Imperial
+              Where client collateral sits, who controls it, and the most the broker may hold at each venue. Orders route around full caps.
             </div>
           </div>
           <button className="bp-seg-tab active" disabled={busy} onClick={handleRebalanceTreasury}>
@@ -260,12 +276,30 @@ export function PrimeRiskPanel(props: {
                     {v.liveExecutionConfigured ? "Keys Wired" : "Attested Mode"}
                   </span>
                 </div>
+                <div className="c-low" style={{ fontSize: 10.5, marginBottom: 6, lineHeight: 1.35 }}>
+                  {CUSTODY_LABEL[v.custody.kind]} · {v.custody.heldIn}
+                  <br />
+                  {v.custody.controlledBy}
+                  {!v.custody.tradingKeyCanWithdraw && <span className="c-green"> · trade-only key</span>}
+                </div>
                 <div className="mono" style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 4 }}>
-                  <span>Pool: {fmtUsd(v.omnibusCollateralUsd)}</span>
-                  <span>Util: {v.utilizationPct.toFixed(1)}%</span>
+                  <span>Exposure {fmtUsd(v.openNotionalUsd)}</span>
+                  <span className={v.capUsd === 0 ? "c-low" : ""}>
+                    {v.capUsd === 0 ? "Disabled (no cap set)" : `Cap ${fmtUsd(v.capUsd)}`}
+                  </span>
                 </div>
                 <div style={{ height: 5, borderRadius: 3, background: "var(--border)", overflow: "hidden" }}>
-                  <div style={{ width: `${Math.min(100, Math.max(4, v.utilizationPct))}%`, height: "100%", background: barColor }} />
+                  <div
+                    style={{
+                      width: `${Math.min(100, Math.max(v.capUsd > 0 ? 2 : 0, v.capUtilizationPct))}%`,
+                      height: "100%",
+                      background: v.capUtilizationPct >= 90 ? "var(--red)" : v.capUtilizationPct >= 70 ? "var(--yellow)" : barColor,
+                    }}
+                  />
+                </div>
+                <div className="mono c-low" style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, marginTop: 4 }}>
+                  <span>Omnibus pool {fmtUsd(v.omnibusCollateralUsd)}</span>
+                  <span>IM util {v.utilizationPct.toFixed(1)}%</span>
                 </div>
               </div>
             );

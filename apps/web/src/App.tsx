@@ -126,6 +126,18 @@ export default function App() {
   const [venueMenu, setVenueMenu] = useState<null | "ticker" | "book">(null);
   const [bookVenues, setBookVenues] = useState<VenueId[]>([...ALL_VENUES]);
   const [candleSources, setCandleSources] = useState<VenueId[]>([]);
+  const [vaultGov, setVaultGov] = useState<{
+    cluster?: string;
+    config: {
+      admin: string;
+      guardian: string;
+      keeper: string;
+      timelockSecs: number;
+      maxAttestedPnlUsdc: number;
+      paused: boolean;
+      pending: { eta: number } | null;
+    } | null;
+  } | null>(null);
   const [health, setHealth] = useState<{ execution?: { mode?: string } } | null>(null);
   const [drawerTab, setDrawerTab] = useState<"positions" | "balances" | "history" | "pda">("positions");
   const [ticketMode, setTicketMode] = useState<"sor" | "hedge" | "vault">("sor");
@@ -385,6 +397,14 @@ export default function App() {
     const id = setInterval(loadCredit, 5000);
     return () => clearInterval(id);
   }, [activeOwner, account?.collateralUsd, account?.margin.grossNotionalUsd]);
+
+  useEffect(() => {
+    if (centerTab !== "info") return;
+    fetch("/api/vault/config")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setVaultGov(d))
+      .catch(() => {});
+  }, [centerTab]);
 
   useEffect(() => {
     if (centerTab !== "stress") return;
@@ -1003,6 +1023,52 @@ export default function App() {
                         <span className="c-green">1.5% Basis Buffer vs. 20% Isolated (92.5% Saved)</span>
                       </div>
                     </div>
+
+                    <div style={{ fontWeight: 700, fontSize: 14, margin: "16px 0 8px" }}>Governance</div>
+                    {vaultGov?.config ? (
+                      <div className="bp-kv-list mono">
+                        <div className="bp-kv">
+                          <span className="bp-kv-k">Admin (multisig)</span>
+                          <span>{shortAddr(vaultGov.config.admin)}</span>
+                        </div>
+                        <div className="bp-kv">
+                          <span className="bp-kv-k">Guardian (pause / veto)</span>
+                          <span>{shortAddr(vaultGov.config.guardian)}</span>
+                        </div>
+                        <div className="bp-kv">
+                          <span className="bp-kv-k">Keeper</span>
+                          <span>{shortAddr(vaultGov.config.keeper)}</span>
+                        </div>
+                        <div className="bp-kv">
+                          <span className="bp-kv-k">Change timelock</span>
+                          <span>{(vaultGov.config.timelockSecs / 3600).toFixed(0)}h</span>
+                        </div>
+                        <div className="bp-kv">
+                          <span className="bp-kv-k">Max PnL per keeper attestation</span>
+                          <span>{fmtUsd(vaultGov.config.maxAttestedPnlUsdc, 0)}</span>
+                        </div>
+                        <div className="bp-kv">
+                          <span className="bp-kv-k">Status</span>
+                          <span className={vaultGov.config.paused ? "c-red" : "c-green"}>
+                            {vaultGov.config.paused ? "Paused (withdrawals still open)" : "Active"}
+                          </span>
+                        </div>
+                        <div className="bp-kv">
+                          <span className="bp-kv-k">Pending change</span>
+                          <span>
+                            {vaultGov.config.pending
+                              ? `Applies after ${new Date(vaultGov.config.pending.eta * 1000).toLocaleString()}`
+                              : "None"}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="c-low" style={{ fontSize: 12 }}>
+                        Vault not deployed on {vaultGov?.cluster ?? "this cluster"} yet. Once live, the admin is a Squads
+                        multisig, every config change waits out a 24h timelock, and a guardian can pause new risk
+                        while withdrawals stay open.
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

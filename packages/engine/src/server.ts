@@ -34,8 +34,9 @@ import { fetchPacificaBook } from "./feeds/pacifica.js";
 import { fetchPhoenixBook } from "./feeds/phoenix.js";
 import { computeMarginSummary, getVenueLeg, netVenueBase, setVenueLeg } from "./margin.js";
 import { ensureCreditFields, marginCollateralUsd, primeCredit, primeMargin } from "./primeAccount.js";
-import { PrimeRiskEngine } from "./risk.js";
+import { PrimeRiskEngine, openNotionalByVenue } from "./risk.js";
 import { computeSmartRoute, savingsReceipt } from "./router.js";
+import { capBreaches, resolveVenueCaps, routeWithinCaps } from "./custody.js";
 import { SolvencyAttestor, type AssetLine } from "./solvency.js";
 import { buildVaultCollateralTx, decodeVaultCollateralTx } from "./vaultTx.js";
 import {
@@ -206,6 +207,13 @@ function savingsSummary(s: SavingsReceipt): string {
   if (!s.bestSingleVenue || s.savedUsd < 0.005) return "";
   const name = VENUE_META[s.bestSingleVenue]?.name ?? s.bestSingleVenue;
   return ` · saved ${s.savedBps.toFixed(1)} bps ($${s.savedUsd.toFixed(2)}) vs ${name} alone`;
+}
+
+/** Routes an order without pushing any venue past its custody cap. */
+function cappedRoute(book: UnifiedBook, side: Side, size: number, venues: VenueId[]) {
+  const open = openNotionalByVenue(accountStore.getAllLedgers(), getMarks());
+  const caps = resolveVenueCaps();
+  return routeWithinCaps(venues, (allowed) => computeSmartRoute(book, side, size, allowed), open, caps);
 }
 
 /** Paper-money endpoints (free deposits, resets, test liquidations) are off in live mode. */
@@ -506,7 +514,11 @@ app.get("/api/quote", (req, res) => {
   if (!book) {
     return res.status(503).json({ error: "Orderbook warming up" });
   }
-  res.json(computeSmartRoute(book, side, size, allowedVenues));
+  const { route, excluded } = cappedRoute(book, side, size, allowedVenues);
+  if (!route) {
+    return res.status(409).json({ error: "Every selected venue is at its exposure cap", cappedVenues: excluded });
+  }
+  res.json({ ...route, cappedVenues: excluded });
 });
 
 app.get("/api/account", (req, res) => {
@@ -580,7 +592,13 @@ const handleExecute = async (req: express.Request, res: express.Response) => {
     return res.status(400).json({ error: "Invalid order or book unavailable" });
   }
 
-  const route = computeSmartRoute(book, side, size, venues);
+  const capped = cappedRoute(book, side, size, venues);
+  if (!capped.route) {
+    return res.status(409).json({
+      error: `Venue exposure caps reached (${capped.excluded.join(", ")}). Try a smaller size.`,
+    });
+  }
+  const route = capped.route;
   if (route.filledSize <= 0) {
     return res.status(400).json({ error: "Insufficient liquidity to fill order" });
   }
@@ -705,6 +723,16 @@ app.post("/api/hedge", async (req, res) => {
 
   const lLeg = longRoute.legs[0];
   const sLeg = shortRoute.legs[0];
+  const hedgeBreaches = capBreaches(
+    [lLeg, sLeg],
+    openNotionalByVenue(accountStore.getAllLedgers(), getMarks()),
+    resolveVenueCaps()
+  );
+  if (hedgeBreaches.length > 0) {
+    return res.status(409).json({
+      error: `Exposure cap reached on ${hedgeBreaches.map((b) => `${b.venue} ($${b.headroomUsd.toFixed(0)} left)`).join(", ")}`,
+    });
+  }
   const fills = [
     applyFillToPosition(ledger, symbol, lLeg.venue, lLeg.size, lLeg.avgRawPrice, lLeg.feeUsd),
     applyFillToPosition(ledger, symbol, sLeg.venue, -sLeg.size, sLeg.avgRawPrice, sLeg.feeUsd),
