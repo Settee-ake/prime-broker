@@ -27,7 +27,7 @@
 
 ---
 
-## 3. Current Verified Progress (~88% Hackathon-Ready)
+## 3. Current Verified Progress (~95% Hackathon-Ready; remaining items need funds/accounts)
 
 | Component | Status | Verified Evidence |
 | --- | --- | --- |
@@ -38,6 +38,11 @@
 | **Backpack ED25519 Signer & Leg-Risk Auto-Unwind** | Live & Tested | **3/3** execution tests pass + live `/api/prime/test-leg-risk` auto-unwinds to `0` residual delta (`5ea05be`). |
 | **Omnibus Treasury, Liquidation Keeper & Insurance Fund** | Live | Continuous keeper sweeps, $100k omnibus utilization monitor, $25k Insurance Fund, `/api/prime/treasury`, `/api/prime/risk` (`63d4888`). |
 | **Privy.io Auth + Helius Mainnet RPC + Vault Tx Builder** | Live | Privy Email/Google/Solana modal verified; Helius Mainnet RPC live (`mainnet-beta`); `/api/vault/build-tx` builds real unsigned Mainnet SPL USDC transactions; `/api/auth/session` verifies Privy JWKS. |
+| **Write-Route Auth (Privy JWT)** | Live & Tested | `requireWriteAuth` middleware: `PRIME_AUTH_MODE=enforce` requires a Privy JWT on every mutating `/api` route and binds `owner` to the caller's Privy-linked wallets (`PRIVY_APP_SECRET`); `demo` mode for judges. **5/5** tests. |
+| **Wallet-Signed Vault Deposits/Withdrawals** | Built & Tested (awaiting mainnet program) | Fixed account order in `/api/vault/build-tx` to match `deposit_withdraw.rs`; browser signs via Privy embedded wallet or any Wallet Standard wallet; `POST /api/vault/submit-tx` broadcasts, confirms and credits the ledger once per signature. **2/2** tx-layout tests. |
+| **Proof-of-Solvency** | Live & Tested | Per-epoch Merkle root of user net equities vs vault USDC (on-chain ATA) + omnibus + insurance fund; `/api/solvency`, `/api/solvency/proof`; **Proof of Solvency** tab verifies your inclusion proof in-browser; optional SPL Memo root posting. **4/4** tests. |
+| **Persistence** | Live & Tested | `DATABASE_URL` (Postgres JSONB) or `REDIS_URL` (hash) or file; debounced write-behind; verified against real Postgres 16 + Redis. **3/3** tests. |
+| **Hosting** | Config ready | `Dockerfile`, `render.yaml`, `fly.toml`, `DEPLOY.md`; `SOLANA_KEEPER_SECRET_KEY` env for hosted keepers. |
 | **Consumer UI (Backpack Design System)** | Live & Built | Prime Portfolio Hero Bar, Prime Credit tab, Treasury & Risk tab, Funding Yield, Stress Lab, 24-token picker, **▶ Prime Demo** (`pnpm -r build` passes). |
 
 ---
@@ -45,12 +50,13 @@
 ## 4. What's Not Done (Unfinished Todo List)
 
 - [ ] **Fund Mainnet deployer** `Dt9pNKqzETdtiBXsefuKZRSPtL2MBoSjXEgaCffsVgcG` with ~1.1 SOL and run `./scripts/deploy-mainnet.sh` (currently `0.000000 SOL` on Mainnet).
-- [ ] **Deploy to permanent public HTTPS hosting** (Railway / Render / Fly.io) — currently served via temporary Cloudflare tunnel on port `8787`.
-- [ ] **Connect browser wallet `signAndSendTransaction`** in `apps/web` to broadcast `/api/vault/build-tx` transactions on Mainnet once the program is deployed.
+- [ ] **Deploy to permanent public HTTPS hosting** — config is done (`Dockerfile`, `render.yaml`, `fly.toml`, see `DEPLOY.md`); needs a Render/Fly account to click deploy.
+- [x] **Connect browser wallet signing** in `apps/web` (Privy `useSignTransaction` / Wallet Standard) → `POST /api/vault/submit-tx`. Goes live as soon as the program is on Mainnet.
 - [ ] **Wire real Phoenix Mainnet CPI market/seat accounts** and fund omnibus USDC on **Pacifica** (`7irhaAGVm21JryxAgfdPfqkWisg8QJJrsh4qZSU2JpXY`) and/or **Backpack** (`BACKPACK_API_KEY` + `BACKPACK_API_SECRET`) to switch fills from `attested_preview` to real matched exchange orders.
-- [ ] **Enforce Privy JWT middleware** on all write API routes (currently `/api/auth/session` verifies JWTs while write routes allow guest/demo access).
-- [ ] **Migrate `.prime-state.json` to Postgres/Redis** for multi-instance production persistence.
-- [ ] **Record 2-minute hackathon demo video & finalize pitch deck**.
+- [x] **Enforce Privy JWT middleware** on all write API routes (`PRIME_AUTH_MODE=enforce`).
+- [x] **Migrate `.prime-state.json` to Postgres/Redis** (`DATABASE_URL` / `REDIS_URL`). Note: still a single-writer engine; run one instance until per-request locking is added.
+- [x] **Proof-of-Solvency & Merkle attestation page** (wishlist #5).
+- [ ] **Record 2-minute hackathon demo video & finalize pitch deck** — script and slide outline ready in `docs/DEMO_SCRIPT.md`.
 
 ---
 
@@ -60,8 +66,8 @@
 # Install & build both engine and web production bundle
 pnpm install && pnpm -r build
 
-# Run all 9 Engine unit tests
-pnpm --filter @prime-broker/engine exec tsx --test src/router.test.ts src/execution.test.ts src/credit.test.ts
+# Run all 23 Engine unit tests
+pnpm test:engine
 
 # Run all 8 Rust tests & compile Solana SBF binary
 cargo test --manifest-path programs/prime-vault/Cargo.toml

@@ -7,13 +7,15 @@
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
     "build": "tsc --noEmit",
-    "test": "tsx --test src/router.test.ts"
+    "test": "tsx --test src/*.test.ts"
   },
   "dependencies": {
     "@solana/web3.js": "^1.99.0",
     "bs58": "^6.0.0",
     "cors": "^2.8.5",
     "express": "^5.1.0",
+    "ioredis": "^6.1.1",
+    "pg": "^8.23.1",
     "tweetnacl": "^1.0.3",
     "ws": "^8.18.1"
   },
@@ -21,6 +23,7 @@
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.1",
     "@types/node": "^22.13.0",
+    "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2"

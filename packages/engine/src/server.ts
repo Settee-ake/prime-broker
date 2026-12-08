@@ -5,11 +5,12 @@ import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PublicKey } from "@solana/web3.js";
+import { PublicKey, Transaction } from "@solana/web3.js";
 import { WebSocketServer } from "ws";
 
 import { AccountStore, type StoredUserLedger } from "./accountStore.js";
 import { verifyPrivyAuthHeader } from "./auth.js";
+import { requireWriteAuth, resolveAuthMode } from "./authMiddleware.js";
 import { mergeUnifiedBook } from "./book.js";
 import {
   COLLATERAL_ASSETS,
@@ -28,12 +29,14 @@ import { fetchPhoenixBook } from "./feeds/phoenix.js";
 import { computeMarginSummary } from "./margin.js";
 import { PrimeRiskEngine } from "./risk.js";
 import { computeSmartRoute } from "./router.js";
-import { buildVaultCollateralTx } from "./vaultTx.js";
+import { SolvencyAttestor, type AssetLine } from "./solvency.js";
+import { buildVaultCollateralTx, decodeVaultCollateralTx } from "./vaultTx.js";
 import {
   PRIME_VAULT_PROGRAM_ID,
   SolanaPrimeVaultClient,
   deriveMarginPda,
   executePacificaLeg,
+  explorerTxUrl,
 } from "./solanaVault.js";
 import { TOKEN_MAP, TOKEN_REGISTRY } from "./tokens.js";
 import {
@@ -57,6 +60,8 @@ const books = new Map<MarketSymbol, UnifiedBook>();
 const solanaVault = new SolanaPrimeVaultClient();
 const accountStore = new AccountStore();
 const riskEngine = new PrimeRiskEngine();
+const solvency = new SolvencyAttestor();
+const SOLVENCY_EPOCH_MS = Number(process.env.SOLVENCY_EPOCH_MS ?? 60_000);
 
 function resolveOwner(raw?: unknown): string {
   if (typeof raw === "string" && raw.trim().length >= 32) {
@@ -244,6 +249,7 @@ async function refreshAllBooks(forceAll = false) {
 const app = express();
 app.use(cors());
 app.use(express.json());
+app.use(requireWriteAuth());
 
 app.get("/api/health", (_req, res) => {
   const sol = books.get("SOL");
@@ -257,6 +263,7 @@ app.get("/api/health", (_req, res) => {
       imperial: sol?.venues.imperial.healthy ?? false,
     },
     solana: solanaVault.status,
+    authMode: resolveAuthMode(),
     updatedAt: Date.now(),
   });
 });
@@ -917,7 +924,7 @@ app.post("/api/reset", (req, res) => {
 
 app.get("/api/auth/session", async (req, res) => {
   const session = await verifyPrivyAuthHeader(req.headers.authorization);
-  res.json(session);
+  res.json({ ...session, authMode: resolveAuthMode() });
 });
 
 app.get("/api/prime/credit", (req, res) => {
@@ -1187,6 +1194,143 @@ app.post("/api/vault/build-tx", async (req, res) => {
   }
 });
 
+/**
+ * Broadcasts a wallet-signed prime-vault deposit/withdraw transaction (built by
+ * /api/vault/build-tx and signed in the browser), waits for confirmation and
+ * credits/debits the owner's Prime ledger exactly once per signature.
+ */
+app.post("/api/vault/submit-tx", async (req, res) => {
+  const owner = resolveOwner(req.body?.owner);
+  const raw = typeof req.body?.signedTxBase64 === "string" ? req.body.signedTxBase64 : "";
+  let tx: Transaction;
+  try {
+    tx = Transaction.from(Buffer.from(raw, "base64"));
+  } catch {
+    return res.status(400).json({ error: "signedTxBase64 is not a valid serialized transaction" });
+  }
+  const decoded = decodeVaultCollateralTx(tx);
+  if (!decoded) {
+    return res.status(400).json({ error: "Transaction has no prime-vault deposit/withdraw instruction" });
+  }
+  if (decoded.owner !== owner || tx.feePayer?.toBase58() !== owner) {
+    return res.status(403).json({ error: "Transaction owner/fee payer does not match owner" });
+  }
+  if (!tx.verifySignatures()) {
+    return res.status(400).json({ error: "Transaction is not fully signed" });
+  }
+
+  try {
+    const conn = solanaVault.connection;
+    const signature = await conn.sendRawTransaction(tx.serialize(), {
+      preflightCommitment: "confirmed",
+    });
+    const lastValidBlockHeight =
+      Number(req.body?.lastValidBlockHeight ?? 0) || (await conn.getBlockHeight()) + 150;
+    const conf = await conn.confirmTransaction(
+      { signature, blockhash: tx.recentBlockhash!, lastValidBlockHeight },
+      "confirmed"
+    );
+    if (conf.value.err) {
+      return res
+        .status(400)
+        .json({ error: "Transaction failed on-chain", signature, detail: conf.value.err });
+    }
+
+    const ledger = accountStore.getOrCreate(owner);
+    ledger.processedVaultTxs = ledger.processedVaultTxs ?? [];
+    if (!ledger.processedVaultTxs.includes(signature)) {
+      ledger.processedVaultTxs.unshift(signature);
+      ledger.processedVaultTxs = ledger.processedVaultTxs.slice(0, 200);
+      const sign = decoded.action === "deposit" ? 1 : -1;
+      ledger.collateralUsd = Math.max(0, ledger.collateralUsd + sign * decoded.amountUsd);
+      const slot = (await conn.getSignatureStatus(signature)).value?.slot ?? 0;
+      ledger.recentReceipts.unshift({
+        id: `vault-${signature.slice(0, 12)}`,
+        timestamp: Date.now(),
+        type: decoded.action,
+        summary: `Wallet-signed ${decoded.action} of $${decoded.amountUsd.toLocaleString()} USDC confirmed on-chain`,
+        legs: [],
+        solanaTx: {
+          signature,
+          slot,
+          explorerUrl: explorerTxUrl(signature),
+          programId: PRIME_VAULT_PROGRAM_ID.toBase58(),
+          pda: safeMarginPdaForOwner(owner),
+          cluster: solanaVault.status.cluster,
+        },
+      });
+      ledger.recentReceipts = ledger.recentReceipts.slice(0, 20);
+      accountStore.save();
+    }
+    res.json({ signature, explorerUrl: explorerTxUrl(signature), account: getAccountSnapshot(owner) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Proof-of-Solvency: Merkle commitment of user equities vs. vault + omnibus assets
+// ---------------------------------------------------------------------------
+
+function userNetEquityUsd(ledger: StoredUserLedger, marks: Partial<Record<MarketSymbol, number>>): number {
+  ensureCreditFields(ledger);
+  const margin = computeMarginSummary(ledger.collateralUsd, ledger.realizedPnlUsd, ledger.positions, marks);
+  // Non-USDC collateral (JitoSOL/SOL/BTC/ETH) is held in kind and owed back in kind; the USDC
+  // liability is cash equity minus any Prime Credit borrow.
+  return Math.max(0, margin.equityUsd - (ledger.borrowedUsdc ?? 0));
+}
+
+async function runSolvencyEpoch() {
+  const marks = getMarks();
+  const ledgers = accountStore.getAllLedgers();
+  const users = ledgers.map((l) => ({ owner: l.owner, equityUsd: userNetEquityUsd(l, marks) }));
+  const treasury = riskEngine.getTreasurySnapshot(ledgers, marks);
+  const risk = riskEngine.getRiskSnapshot(ledgers, marks);
+
+  const onchainVaultUsdc = await solanaVault.readVaultUsdcBalance();
+  const ledgerUsdc = ledgers.reduce((s, l) => s + Math.max(0, l.collateralUsd), 0);
+  const assets: AssetLine[] = [
+    onchainVaultUsdc !== null
+      ? { label: "Prime Vault USDC (on-chain ATA)", usd: onchainVaultUsdc, source: "onchain" }
+      : { label: "Prime Vault USDC (ledger, RPC offline)", usd: Number(ledgerUsdc.toFixed(2)), source: "engine" },
+    { label: "Omnibus venue balances", usd: treasury.totalOmnibusCollateralUsd, source: "engine" },
+    { label: "Insurance fund", usd: risk.insuranceFundUsd, source: "engine" },
+  ];
+  const epoch = solvency.computeEpoch(users, assets);
+
+  if (process.env.SOLVENCY_ONCHAIN_MEMO === "1") {
+    try {
+      const att = await solanaVault.publishMemo(
+        `prime-solvency:v1:${epoch.epoch}:${epoch.merkleRoot}:${epoch.totalLiabilitiesUsd}:${epoch.totalAssetsUsd}`
+      );
+      if (att) solvency.attachOnchainAttestation(epoch.epoch, att);
+    } catch (err) {
+      console.warn("[solvency] memo attestation failed:", err instanceof Error ? err.message : err);
+    }
+  }
+  return epoch;
+}
+
+app.get("/api/solvency", (_req, res) => {
+  res.json({
+    latest: solvency.latest(),
+    history: solvency.list().slice(0, 24),
+    epochIntervalMs: SOLVENCY_EPOCH_MS,
+    hashing: {
+      leaf: 'sha256(0x00 || "<epoch>:<owner>:<equityE6>")',
+      node: "sha256(0x01 || min(a,b) || max(a,b))",
+    },
+  });
+});
+
+app.get("/api/solvency/proof", (req, res) => {
+  const owner = resolveOwner(req.query.owner);
+  const epochNo = req.query.epoch ? Number(req.query.epoch) : undefined;
+  const proof = solvency.proof(owner, epochNo);
+  if (!proof) return res.status(404).json({ error: "No balance for this owner in that epoch yet" });
+  res.json(proof);
+});
+
 // Serve production frontend bundle directly from the same origin when built
 const __serverDir = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIST_DIR = path.resolve(__serverDir, "../../../apps/web/dist");
@@ -1225,6 +1369,16 @@ function broadcastTick() {
 }
 
 async function start() {
+  await accountStore.init();
+  console.log(`[accountStore] ledger backend: ${accountStore.backend.name}`);
+  for (const sig of ["SIGINT", "SIGTERM"] as const) {
+    process.once(sig, () => {
+      accountStore
+        .flush()
+        .then(() => accountStore.backend.close?.())
+        .finally(() => process.exit(0));
+    });
+  }
   await solanaVault.bootstrap();
   const defaultLedger = accountStore.getOrCreate(solanaVault.status.keeperPubkey);
   if (solanaVault.status.ready) {
@@ -1248,10 +1402,22 @@ async function start() {
   }
 
   await refreshAllBooks(false);
+  await runSolvencyEpoch().catch((err) => console.warn("[solvency] epoch failed:", err));
+  setInterval(() => {
+    runSolvencyEpoch().catch((err) => console.warn("[solvency] epoch failed:", err));
+  }, SOLVENCY_EPOCH_MS);
   setInterval(async () => {
     await refreshAllBooks(false);
     broadcastTick();
   }, POLL_INTERVAL_MS);
+
+  const authMode = resolveAuthMode();
+  if (authMode === "enforce" && !process.env.PRIVY_APP_SECRET) {
+    console.warn(
+      "[auth] PRIME_AUTH_MODE=enforce without PRIVY_APP_SECRET: write routes require a valid Privy JWT, but owner->wallet binding is disabled"
+    );
+  }
+  console.log(`[auth] write-route auth mode: ${authMode}`);
 
   server.listen(PORT, () => {
     console.log(

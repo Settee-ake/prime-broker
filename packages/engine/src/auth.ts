@@ -81,6 +81,12 @@ export async function verifyPrivyAuthHeader(
       exp?: number;
     };
 
+    if (header.alg !== "ES256" && header.alg !== "RS256") {
+      throw new Error(`Unsupported JWT alg ${header.alg}`);
+    }
+    if (payload.iss && payload.iss !== "privy.io") {
+      throw new Error("JWT issuer mismatch");
+    }
     if (payload.aud !== appId) {
       throw new Error("JWT audience mismatch");
     }
