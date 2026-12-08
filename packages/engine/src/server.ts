@@ -11,6 +11,13 @@ import { WebSocketServer } from "ws";
 import { AccountStore, type StoredUserLedger } from "./accountStore.js";
 import { verifyPrivyAuthHeader } from "./auth.js";
 import { mergeUnifiedBook } from "./book.js";
+import {
+  COLLATERAL_ASSETS,
+  computePrimeCreditSummary,
+  createDefaultCollateralBalances,
+  resolveCollateralPrice,
+  type CollateralAsset,
+} from "./credit.js";
 import { executeProtectedLegs } from "./execution.js";
 import { fetchBackpackBook } from "./feeds/backpack.js";
 import { fetchFundingArbScanner } from "./feeds/funding.js";
@@ -75,15 +82,41 @@ function getMarks(): Partial<Record<MarketSymbol, number>> {
   return marks;
 }
 
+function ensureCreditFields(ledger: StoredUserLedger) {
+  if (!ledger.collateralBalances) {
+    ledger.collateralBalances = createDefaultCollateralBalances(ledger.collateralUsd);
+  }
+  ledger.collateralBalances.USDC = Math.max(0, Number(ledger.collateralUsd.toFixed(2)));
+  if (typeof ledger.borrowedUsdc !== "number") {
+    ledger.borrowedUsdc = 0;
+  }
+}
+
+function getEffectiveCollateralUsd(ledger: StoredUserLedger, marks: Partial<Record<MarketSymbol, number>>): number {
+  ensureCreditFields(ledger);
+  const credit = computePrimeCreditSummary({
+    balances: ledger.collateralBalances!,
+    borrowedUsdc: ledger.borrowedUsdc!,
+    marks,
+  });
+  // Unified margin = USDC collateral + LTV-weighted non-USDC collateral (JitoSOL/SOL/BTC/ETH)
+  const nonUsdcWeight = credit.assets
+    .filter((a) => a.asset !== "USDC")
+    .reduce((s, a) => s + a.marginWeightUsd, 0);
+  return Number((ledger.collateralUsd + nonUsdcWeight).toFixed(2));
+}
+
 function getAccountSnapshot(ownerRaw?: unknown): PrimeAccountState {
   const owner = resolveOwner(ownerRaw);
   const ledger = accountStore.getOrCreate(owner);
   const s = solanaVault.status;
+  const marks = getMarks();
+  const effectiveCollateral = getEffectiveCollateralUsd(ledger, marks);
   const margin = computeMarginSummary(
-    ledger.collateralUsd,
+    effectiveCollateral,
     ledger.realizedPnlUsd,
     ledger.positions,
-    getMarks()
+    marks
   );
   return {
     owner,
@@ -93,7 +126,7 @@ function getAccountSnapshot(ownerRaw?: unknown): PrimeAccountState {
     phoenixAuthorityPda: s.phoenixAuthorityPda,
     solanaConnected: s.ready,
     solanaCluster: s.cluster,
-    collateralUsd: ledger.collateralUsd,
+    collateralUsd: effectiveCollateral,
     realizedPnlUsd: ledger.realizedPnlUsd,
     pacificaNonce: ledger.pacificaNonce,
     positions: ledger.positions,
@@ -885,6 +918,152 @@ app.post("/api/reset", (req, res) => {
 app.get("/api/auth/session", async (req, res) => {
   const session = await verifyPrivyAuthHeader(req.headers.authorization);
   res.json(session);
+});
+
+app.get("/api/prime/credit", (req, res) => {
+  const owner = resolveOwner(req.query.owner);
+  const ledger = accountStore.getOrCreate(owner);
+  ensureCreditFields(ledger);
+  const marks = getMarks();
+  const snapshot = getAccountSnapshot(owner);
+  const credit = computePrimeCreditSummary({
+    balances: ledger.collateralBalances!,
+    borrowedUsdc: ledger.borrowedUsdc!,
+    marks,
+    usedPerpMarginUsd: snapshot.margin.unifiedInitialMarginUsd,
+  });
+  res.json({ owner, credit, account: snapshot });
+});
+
+app.post("/api/prime/collateral", (req, res) => {
+  const owner = resolveOwner(req.body?.owner);
+  const asset = req.body?.asset as CollateralAsset;
+  const action = req.body?.action === "withdraw" ? "withdraw" : "deposit";
+  const amount = Number(req.body?.amount ?? 0);
+
+  if (!COLLATERAL_ASSETS.includes(asset)) {
+    return res.status(400).json({ error: `Unsupported collateral asset: ${String(asset)}` });
+  }
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return res.status(400).json({ error: "amount must be > 0" });
+  }
+
+  const ledger = accountStore.getOrCreate(owner);
+  ensureCreditFields(ledger);
+  const marks = getMarks();
+
+  if (action === "deposit") {
+    if (asset === "USDC") {
+      ledger.collateralUsd = Number((ledger.collateralUsd + amount).toFixed(2));
+    } else {
+      ledger.collateralBalances![asset] = Number(
+        ((ledger.collateralBalances![asset] ?? 0) + amount).toFixed(6)
+      );
+    }
+  } else {
+    const currentAmt = asset === "USDC" ? ledger.collateralUsd : (ledger.collateralBalances![asset] ?? 0);
+    if (amount > currentAmt) {
+      return res.status(400).json({ error: `Insufficient ${asset} balance (${currentAmt})` });
+    }
+    const withdrawUsd = amount * resolveCollateralPrice(asset, marks);
+    const snap = getAccountSnapshot(owner);
+    if (withdrawUsd > snap.margin.freeCollateralUsd) {
+      return res.status(400).json({
+        error: `Withdrawal exceeds free margin ($${snap.margin.freeCollateralUsd.toFixed(2)})`,
+      });
+    }
+    if (asset === "USDC") {
+      ledger.collateralUsd = Number((ledger.collateralUsd - amount).toFixed(2));
+    } else {
+      ledger.collateralBalances![asset] = Number((currentAmt - amount).toFixed(6));
+    }
+  }
+
+  ensureCreditFields(ledger);
+  accountStore.save();
+  const snapshot = getAccountSnapshot(owner);
+  const credit = computePrimeCreditSummary({
+    balances: ledger.collateralBalances!,
+    borrowedUsdc: ledger.borrowedUsdc!,
+    marks,
+    usedPerpMarginUsd: snapshot.margin.unifiedInitialMarginUsd,
+  });
+  res.json({ ok: true, owner, asset, action, amount, credit, account: snapshot });
+});
+
+app.post("/api/prime/borrow", (req, res) => {
+  const owner = resolveOwner(req.body?.owner);
+  const amountUsd = Number(req.body?.amountUsd ?? 0);
+  if (!Number.isFinite(amountUsd) || amountUsd <= 0) {
+    return res.status(400).json({ error: "amountUsd must be > 0" });
+  }
+
+  const ledger = accountStore.getOrCreate(owner);
+  ensureCreditFields(ledger);
+  const marks = getMarks();
+  const snapBefore = getAccountSnapshot(owner);
+  const creditBefore = computePrimeCreditSummary({
+    balances: ledger.collateralBalances!,
+    borrowedUsdc: ledger.borrowedUsdc!,
+    marks,
+    usedPerpMarginUsd: snapBefore.margin.unifiedInitialMarginUsd,
+  });
+
+  if (amountUsd > creditBefore.availableCreditUsd) {
+    return res.status(400).json({
+      error: `Exceeds available Prime Credit ($${creditBefore.availableCreditUsd.toFixed(2)})`,
+    });
+  }
+
+  ledger.borrowedUsdc = Number((ledger.borrowedUsdc! + amountUsd).toFixed(2));
+  ledger.collateralUsd = Number((ledger.collateralUsd + amountUsd).toFixed(2));
+  ensureCreditFields(ledger);
+  accountStore.save();
+
+  const snapshot = getAccountSnapshot(owner);
+  const credit = computePrimeCreditSummary({
+    balances: ledger.collateralBalances!,
+    borrowedUsdc: ledger.borrowedUsdc!,
+    marks,
+    usedPerpMarginUsd: snapshot.margin.unifiedInitialMarginUsd,
+  });
+  res.json({ ok: true, owner, borrowedAmountUsd: amountUsd, credit, account: snapshot });
+});
+
+app.post("/api/prime/repay", (req, res) => {
+  const owner = resolveOwner(req.body?.owner);
+  const requestedUsd = Number(req.body?.amountUsd ?? 0);
+  if (!Number.isFinite(requestedUsd) || requestedUsd <= 0) {
+    return res.status(400).json({ error: "amountUsd must be > 0" });
+  }
+
+  const ledger = accountStore.getOrCreate(owner);
+  ensureCreditFields(ledger);
+  const repayUsd = Math.min(requestedUsd, ledger.borrowedUsdc!);
+  if (repayUsd <= 0) {
+    return res.status(400).json({ error: "No active Prime Credit debt to repay" });
+  }
+  const snapBefore = getAccountSnapshot(owner);
+  if (repayUsd > snapBefore.margin.freeCollateralUsd) {
+    return res.status(400).json({
+      error: `Repayment exceeds free margin ($${snapBefore.margin.freeCollateralUsd.toFixed(2)})`,
+    });
+  }
+
+  ledger.borrowedUsdc = Number((ledger.borrowedUsdc! - repayUsd).toFixed(2));
+  ledger.collateralUsd = Number(Math.max(0, ledger.collateralUsd - repayUsd).toFixed(2));
+  ensureCreditFields(ledger);
+  accountStore.save();
+
+  const marks = getMarks();
+  const snapshot = getAccountSnapshot(owner);
+  const credit = computePrimeCreditSummary({
+    balances: ledger.collateralBalances!,
+    borrowedUsdc: ledger.borrowedUsdc!,
+    marks,
+    usedPerpMarginUsd: snapshot.margin.unifiedInitialMarginUsd,
+  });
+  res.json({ ok: true, owner, repaidAmountUsd: repayUsd, credit, account: snapshot });
 });
 
 app.get("/api/prime/treasury", (_req, res) => {

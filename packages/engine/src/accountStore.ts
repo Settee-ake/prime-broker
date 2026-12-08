@@ -1,11 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
+import {
+  createDefaultCollateralBalances,
+  type CollateralBalances,
+} from "./credit.js";
 import { createEmptyPositions } from "./margin.js";
 import type { ExecutionReceipt, MarketSymbol } from "./types.js";
 
 export interface StoredUserLedger {
   owner: string;
   collateralUsd: number;
+  collateralBalances?: CollateralBalances;
+  borrowedUsdc?: number;
   realizedPnlUsd: number;
   pacificaNonce: number;
   positions: ReturnType<typeof createEmptyPositions>;
@@ -49,6 +55,12 @@ export class AccountStore {
         this.accounts.set(owner, {
           ...ledger,
           owner,
+          collateralBalances: {
+            ...createDefaultCollateralBalances(ledger.collateralUsd ?? 10_000),
+            ...(ledger.collateralBalances ?? {}),
+            USDC: ledger.collateralBalances?.USDC ?? ledger.collateralUsd ?? 10_000,
+          },
+          borrowedUsdc: ledger.borrowedUsdc ?? 0,
           positions: empty,
           recentReceipts: (ledger.recentReceipts ?? []).slice(0, 20),
         });
@@ -78,6 +90,8 @@ export class AccountStore {
       ledger = {
         owner: key,
         collateralUsd: initialCollateralUsd,
+        collateralBalances: createDefaultCollateralBalances(initialCollateralUsd),
+        borrowedUsdc: 0,
         realizedPnlUsd: 0,
         pacificaNonce: 0,
         positions: createEmptyPositions(),
@@ -94,6 +108,8 @@ export class AccountStore {
     const fresh: StoredUserLedger = {
       owner: key,
       collateralUsd: initialCollateralUsd,
+      collateralBalances: createDefaultCollateralBalances(initialCollateralUsd),
+      borrowedUsdc: 0,
       realizedPnlUsd: 0,
       pacificaNonce: 0,
       positions: createEmptyPositions(),
