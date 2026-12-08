@@ -2,7 +2,6 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import bs58 from "bs58";
 import {
   Connection,
   Keypair,
@@ -12,7 +11,7 @@ import {
   TransactionInstruction,
   sendAndConfirmTransaction,
 } from "@solana/web3.js";
-import { signPacificaRequest } from "./connectors.js";
+import { decodeEd25519SecretKey, signPacificaRequest } from "./connectors.js";
 
 export const PRIME_VAULT_PROGRAM_ID = new PublicKey(
   process.env.PRIME_VAULT_PROGRAM_ID ??
@@ -446,7 +445,7 @@ export async function executePacificaLeg(params: {
   // so the single key Pacifica's UI generates is enough — PACIFICA_AGENT_WALLET is optional.
   const agentWallet =
     process.env.PACIFICA_AGENT_WALLET ??
-    Keypair.fromSecretKey(bs58.decode(agentPrivateKey)).publicKey.toBase58();
+    Keypair.fromSecretKey(decodeEd25519SecretKey(agentPrivateKey)).publicKey.toBase58();
 
   const signed = signPacificaRequest({
     type: "create_market_order",

@@ -31,6 +31,17 @@ export interface PacificaSignedPayload {
 }
 
 /**
+ * Loads an Ed25519 secret key from base58, accepting both the 64-byte Solana
+ * secret-key encoding and the raw 32-byte seed format Pacifica's UI exports.
+ */
+export function decodeEd25519SecretKey(secretKeyBase58: string): Uint8Array {
+  const decoded = bs58.decode(secretKeyBase58);
+  if (decoded.length === 64) return decoded;
+  if (decoded.length === 32) return nacl.sign.keyPair.fromSeed(decoded).secretKey;
+  throw new Error(`invalid Ed25519 secret key length: ${decoded.length} bytes`);
+}
+
+/**
  * Signs a Pacifica REST write payload using an Ed25519 Agent Wallet secret key.
  */
 export function signPacificaRequest(params: {
@@ -51,7 +62,7 @@ export function signPacificaRequest(params: {
   });
 
   const messageBytes = new TextEncoder().encode(JSON.stringify(toSign));
-  const secretKey = bs58.decode(params.secretKeyBase58);
+  const secretKey = decodeEd25519SecretKey(params.secretKeyBase58);
   const sig = nacl.sign.detached(messageBytes, secretKey);
 
   return {
