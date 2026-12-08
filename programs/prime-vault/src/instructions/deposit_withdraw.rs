@@ -10,8 +10,52 @@ use crate::error::PrimeError;
 use crate::instructions::init_vault::{MARGIN_ACCOUNT_SPACE, create_pda_if_needed};
 use crate::margin::compute_margin_summary;
 use crate::state::{
-    MARGIN_SEED, PrimeVaultConfig, SPL_TOKEN_PROGRAM_ID, UserMarginAccount, VAULT_SEED,
+    MAINNET_USDC_MINT, MARGIN_SEED, PrimeVaultConfig, SPL_TOKEN_PROGRAM_ID, UserMarginAccount,
+    VAULT_SEED,
 };
+
+const SPL_TOKEN_ACCOUNT_LEN: usize = 165;
+
+/// Reads `(mint, owner)` from an SPL Token account's 165-byte layout.
+pub fn parse_spl_token_mint_and_owner(data: &[u8]) -> Result<([u8; 32], [u8; 32]), ProgramError> {
+    if data.len() < SPL_TOKEN_ACCOUNT_LEN {
+        return Err(PrimeError::InvalidAccountData.into());
+    }
+    let mut mint = [0u8; 32];
+    let mut owner = [0u8; 32];
+    mint.copy_from_slice(&data[0..32]);
+    owner.copy_from_slice(&data[32..64]);
+    Ok((mint, owner))
+}
+
+/// Validates SPL Token USDC custody accounts before Mainnet CPI transfers.
+fn validate_spl_usdc_accounts(
+    user_usdc_ata: &AccountInfo,
+    vault_usdc_ata: &AccountInfo,
+    token_program: &AccountInfo,
+    expected_user_owner: &[u8; 32],
+    expected_vault_pda: &[u8; 32],
+) -> ProgramResult {
+    if token_program.key() != &SPL_TOKEN_PROGRAM_ID {
+        return Err(PrimeError::InvalidProgramId.into());
+    }
+    if !user_usdc_ata.is_owned_by(&SPL_TOKEN_PROGRAM_ID)
+        || !vault_usdc_ata.is_owned_by(&SPL_TOKEN_PROGRAM_ID)
+    {
+        return Err(PrimeError::InvalidProgramId.into());
+    }
+    let (user_mint, user_owner) = parse_spl_token_mint_and_owner(&user_usdc_ata.try_borrow_data()?)?;
+    let (vault_mint, vault_owner) =
+        parse_spl_token_mint_and_owner(&vault_usdc_ata.try_borrow_data()?)?;
+
+    if user_mint != MAINNET_USDC_MINT || vault_mint != MAINNET_USDC_MINT {
+        return Err(PrimeError::InvalidAccountData.into());
+    }
+    if &user_owner != expected_user_owner || &vault_owner != expected_vault_pda {
+        return Err(PrimeError::UnauthorizedAuthority.into());
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, BorshSerialize, BorshDeserialize)]
 pub struct CollateralParams {
@@ -60,9 +104,13 @@ pub fn process_deposit(accounts: &[AccountInfo], params: &CollateralParams) -> P
         let user_usdc_ata = &accounts[4];
         let vault_usdc_ata = &accounts[5];
         let token_program = &accounts[6];
-        if token_program.key() != &SPL_TOKEN_PROGRAM_ID {
-            return Err(PrimeError::InvalidProgramId.into());
-        }
+        validate_spl_usdc_accounts(
+            user_usdc_ata,
+            vault_usdc_ata,
+            token_program,
+            owner.key(),
+            vault_acc.key(),
+        )?;
         let ix_data = encode_spl_transfer(params.amount_usdc);
         let metas = [
             AccountMeta::writable(user_usdc_ata.key()),
@@ -142,9 +190,13 @@ pub fn process_withdraw(accounts: &[AccountInfo], params: &CollateralParams) -> 
         let user_usdc_ata = &accounts[3];
         let vault_usdc_ata = &accounts[4];
         let token_program = &accounts[5];
-        if token_program.key() != &SPL_TOKEN_PROGRAM_ID {
-            return Err(PrimeError::InvalidProgramId.into());
-        }
+        validate_spl_usdc_accounts(
+            user_usdc_ata,
+            vault_usdc_ata,
+            token_program,
+            owner.key(),
+            vault_acc.key(),
+        )?;
         let ix_data = encode_spl_transfer(params.amount_usdc);
         let metas = [
             AccountMeta::writable(vault_usdc_ata.key()),
@@ -225,5 +277,18 @@ mod tests {
         assert_eq!(encoded[0], 3);
         let decoded = u64::from_le_bytes(encoded[1..9].try_into().unwrap());
         assert_eq!(decoded, 1_500_000_000);
+    }
+
+    #[test]
+    fn parses_spl_token_mint_and_owner_fields() {
+        let mut raw = [0u8; SPL_TOKEN_ACCOUNT_LEN];
+        raw[0..32].copy_from_slice(&MAINNET_USDC_MINT);
+        let fake_owner = [7u8; 32];
+        raw[32..64].copy_from_slice(&fake_owner);
+
+        let (mint, owner) = parse_spl_token_mint_and_owner(&raw).unwrap();
+        assert_eq!(mint, MAINNET_USDC_MINT);
+        assert_eq!(owner, fake_owner);
+        assert!(parse_spl_token_mint_and_owner(&raw[..64]).is_err());
     }
 }
