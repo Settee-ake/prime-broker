@@ -1,7 +1,10 @@
 import "./env.js";
 import cors from "cors";
 import express from "express";
+import { existsSync } from "node:fs";
 import { createServer } from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { PublicKey } from "@solana/web3.js";
 import { WebSocketServer } from "ws";
 
@@ -869,6 +872,17 @@ app.post("/api/reset", (req, res) => {
   accountStore.reset(owner, 10_000);
   res.json(getAccountSnapshot(owner));
 });
+
+// Serve production frontend bundle directly from the same origin when built
+const __serverDir = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIST_DIR = path.resolve(__serverDir, "../../../apps/web/dist");
+if (existsSync(path.join(WEB_DIST_DIR, "index.html"))) {
+  app.use(express.static(WEB_DIST_DIR, { maxAge: "1h" }));
+  app.get("*", (req, res, next) => {
+    if (req.path.startsWith("/api/") || req.path.startsWith("/ws")) return next();
+    res.sendFile(path.join(WEB_DIST_DIR, "index.html"));
+  });
+}
 
 const server = createServer(app);
 const wss = new WebSocketServer({ server, path: "/ws" });
