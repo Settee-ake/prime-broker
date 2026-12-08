@@ -35,7 +35,7 @@ import { fetchPhoenixBook } from "./feeds/phoenix.js";
 import { computeMarginSummary, getVenueLeg, netVenueBase, setVenueLeg } from "./margin.js";
 import { ensureCreditFields, marginCollateralUsd, primeCredit, primeMargin } from "./primeAccount.js";
 import { PrimeRiskEngine } from "./risk.js";
-import { computeSmartRoute } from "./router.js";
+import { computeSmartRoute, savingsReceipt } from "./router.js";
 import { SolvencyAttestor, type AssetLine } from "./solvency.js";
 import { buildVaultCollateralTx, decodeVaultCollateralTx } from "./vaultTx.js";
 import {
@@ -52,9 +52,11 @@ import {
   type MarketSymbol,
   type PrimeAccountState,
   type RouteLeg,
+  type SavingsReceipt,
   type Side,
   SUPPORTED_MARKETS,
   type UnifiedBook,
+  VENUE_META,
   VENUE_TAKER_FEE_BPS,
   type VenueBookSnapshot,
   type VenueId,
@@ -197,6 +199,13 @@ async function attestOnChain(
     console.warn("[prime-vault] on-chain attestation failed:", err);
     return undefined;
   }
+}
+
+function savingsSummary(s: SavingsReceipt): string {
+  if (s.noSingleVenueCouldFill) return " · no single venue could fill this size";
+  if (!s.bestSingleVenue || s.savedUsd < 0.005) return "";
+  const name = VENUE_META[s.bestSingleVenue]?.name ?? s.bestSingleVenue;
+  return ` · saved ${s.savedBps.toFixed(1)} bps ($${s.savedUsd.toFixed(2)}) vs ${name} alone`;
 }
 
 /** Paper-money endpoints (free deposits, resets, test liquidations) are off in live mode. */
@@ -612,14 +621,16 @@ const handleExecute = async (req: express.Request, res: express.Response) => {
   const pacFill = outcome.legs.find((l) => l.venue === "pacifica");
   if (pacLeg) ledger.pacificaNonce += 1;
   const solanaTx = await attestOnChain(owner, symbol, fills, mode);
+  const savings = savingsReceipt(route);
 
   const receipt: ExecutionReceipt = {
     id: `ord-${Date.now()}`,
     timestamp: Date.now(),
     type: "sor-trade",
     symbol,
-    summary: `${side.toUpperCase()} ${route.filledSize.toFixed(2)} ${symbol} @ $${route.avgEffectivePrice.toFixed(2)} via ${route.legs.map((l) => `${l.venue} ${l.sharePct.toFixed(0)}%`).join(" + ")}`,
+    summary: `${side.toUpperCase()} ${route.filledSize.toFixed(2)} ${symbol} @ $${route.avgEffectivePrice.toFixed(2)} via ${route.legs.map((l) => `${l.venue} ${l.sharePct.toFixed(0)}%`).join(" + ")}${savingsSummary(savings)}`,
     legs: route.legs,
+    savings,
     solanaTx,
     phoenixCpiInstruction: hasPhoenix
       ? {

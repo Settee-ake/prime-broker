@@ -79,6 +79,10 @@ function fmtSize(s: number) {
   return s.toFixed(3);
 }
 
+function legOf(p: object, v: VenueId): number {
+  return (p as Record<string, number | undefined>)[`${v}Base`] ?? 0;
+}
+
 function shortAddr(addr?: string | null) {
   if (!addr || addr.length < 10) return addr ?? "—";
   return `${addr.slice(0, 4)}…${addr.slice(-4)}`;
@@ -488,6 +492,11 @@ export default function App() {
         )
     );
   }, [account]);
+
+  const positionVenues = useMemo(
+    () => ALL_VENUES.filter((v) => openPositions.some((p) => Math.abs(legOf(p, v)) > 1e-6)),
+    [openPositions]
+  );
 
   const activeTokenMeta = useMemo(
     () => tokens.find((t) => t.symbol === symbol) ?? null,
@@ -1191,10 +1200,9 @@ export default function App() {
                       <thead>
                         <tr>
                           <th>Market</th>
-                          <th>PHX</th>
-                          <th>PAC</th>
-                          <th>BPK</th>
-                          <th>IMP</th>
+                          {positionVenues.map((v) => (
+                            <th key={v} title={VENUE_LABELS[v].name}>{VENUE_LABELS[v].short}</th>
+                          ))}
                           <th>Net Delta</th>
                           <th>Mark</th>
                           <th />
@@ -1202,26 +1210,20 @@ export default function App() {
                       </thead>
                       <tbody>
                         {openPositions.map((p) => {
-                          const bpk = p.backpackBase ?? 0;
-                          const imp = p.imperialBase ?? 0;
                           const net = p.netBase;
                           const fmtLeg = (v: number) =>
                             Math.abs(v) < 1e-6 ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(2)}`;
                           return (
                             <tr key={p.symbol}>
                               <td style={{ fontWeight: 700 }}>{p.symbol}</td>
-                              <td className={p.phoenixBase > 0 ? "c-green" : p.phoenixBase < 0 ? "c-red" : "c-low"}>
-                                {fmtLeg(p.phoenixBase)}
-                              </td>
-                              <td className={p.pacificaBase > 0 ? "c-green" : p.pacificaBase < 0 ? "c-red" : "c-low"}>
-                                {fmtLeg(p.pacificaBase)}
-                              </td>
-                              <td className={bpk > 0 ? "c-green" : bpk < 0 ? "c-red" : "c-low"}>
-                                {fmtLeg(bpk)}
-                              </td>
-                              <td className={imp > 0 ? "c-green" : imp < 0 ? "c-red" : "c-low"}>
-                                {fmtLeg(imp)}
-                              </td>
+                              {positionVenues.map((v) => {
+                                const leg = legOf(p, v);
+                                return (
+                                  <td key={v} className={leg > 0 ? "c-green" : leg < 0 ? "c-red" : "c-low"}>
+                                    {fmtLeg(leg)}
+                                  </td>
+                                );
+                              })}
                               <td style={{ fontWeight: 700 }}>
                                 {Math.abs(net) < 0.01 ? (
                                   <span className="c-green">0.00 (Hedged)</span>
@@ -1284,6 +1286,7 @@ export default function App() {
                         <tr>
                           <th>Time</th>
                           <th>Execution Summary</th>
+                          <th>Saved vs 1 venue</th>
                           <th>Solana Tx</th>
                         </tr>
                       </thead>
@@ -1291,7 +1294,14 @@ export default function App() {
                         {account.recentReceipts.slice(0, 8).map((r) => (
                           <tr key={r.id}>
                             <td className="c-low">{new Date(r.timestamp).toLocaleTimeString()}</td>
-                            <td>{r.summary}</td>
+                            <td>{r.summary.split(" · ")[0]}</td>
+                            <td className="c-green">
+                              {!r.savings
+                                ? "—"
+                                : r.savings.noSingleVenueCouldFill
+                                  ? "Only fillable split"
+                                  : `${r.savings.savedBps.toFixed(1)} bps · ${fmtUsd(r.savings.savedUsd)}`}
+                            </td>
                             <td>
                               {r.solanaTx ? (
                                 <a
@@ -1486,9 +1496,17 @@ export default function App() {
                     <span>{quote ? fmtUsd(quote.totalFeeUsd) : "—"}</span>
                   </div>
                   <div className="bp-kv">
-                    <span className="bp-kv-k">Price Improvement</span>
+                    <span className="bp-kv-k">
+                      {quote?.bestSingleVenue
+                        ? `Saved vs ${VENUE_LABELS[quote.bestSingleVenue].name} alone`
+                        : "Saved vs best single venue"}
+                    </span>
                     <span className="c-green">
-                      {quote ? `+${quote.savingsVsBestSingleBps.toFixed(2)} bps` : "—"}
+                      {!quote
+                        ? "—"
+                        : quote.bestSingleVenue === null && quote.filledSize > 0
+                          ? "No single venue fills this"
+                          : `${quote.savingsVsBestSingleBps.toFixed(1)} bps · ${fmtUsd(quote.savingsVsBestSingleUsd)}`}
                     </span>
                   </div>
                 </div>
