@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { PriceChart } from "./PriceChart";
 import { PrimeCreditPanel, type PrimeCreditSummary } from "./PrimeCreditPanel";
 import { PrimeRiskPanel } from "./PrimeRiskPanel";
@@ -122,9 +122,78 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
 
+  // Real-time price-tick & orderbook level flash tracking
+  const prevMidRef = useRef<Partial<Record<MarketSymbol, number>>>({});
+  const [priceTick, setPriceTick] = useState<{ dir: "up" | "down" | null; seq: number }>({ dir: null, seq: 0 });
+  const [marketTicks, setMarketTicks] = useState<Partial<Record<MarketSymbol, { dir: "up" | "down"; seq: number }>>>({});
+  const prevObLevelsRef = useRef<Map<string, number>>(new Map());
+  const [obDeltaMap, setObDeltaMap] = useState<Map<string, { kind: "new" | "up" | "down"; seq: number }>>(new Map());
+  const obSeqRef = useRef(0);
+
   const activeOwner = auth.walletAddress ?? undefined;
   const activeBook = books[symbol] ?? null;
   const parsedSize = Number(sizeInput) || 0;
+
+  // Detect live mid-price ticks across all streamed markets
+  useEffect(() => {
+    const updates: Partial<Record<MarketSymbol, { dir: "up" | "down"; seq: number }>> = {};
+    let activeDir: "up" | "down" | null = null;
+
+    for (const [sym, bk] of Object.entries(books) as Array<[MarketSymbol, UnifiedBook | undefined]>) {
+      const mid = bk?.midPrice;
+      if (!mid || !Number.isFinite(mid)) continue;
+      const prev = prevMidRef.current[sym];
+      if (prev !== undefined && Math.abs(mid - prev) > 1e-9) {
+        const dir: "up" | "down" = mid > prev ? "up" : "down";
+        updates[sym] = { dir, seq: Date.now() };
+        if (sym === symbol) activeDir = dir;
+      }
+      prevMidRef.current[sym] = mid;
+    }
+
+    if (activeDir) {
+      setPriceTick((cur) => ({ dir: activeDir, seq: cur.seq + 1 }));
+    }
+    if (Object.keys(updates).length > 0) {
+      setMarketTicks((prev) => ({ ...prev, ...updates }));
+    }
+  }, [books, symbol]);
+
+  // Reset orderbook diff cache when switching market
+  useEffect(() => {
+    prevObLevelsRef.current = new Map();
+    setObDeltaMap(new Map());
+    setPriceTick({ dir: null, seq: 0 });
+  }, [symbol]);
+
+  // Detect live orderbook level additions & size changes
+  useEffect(() => {
+    if (!activeBook) return;
+    const prevMap = prevObLevelsRef.current;
+    const nextMap = new Map<string, number>();
+    const deltas = new Map<string, { kind: "new" | "up" | "down"; seq: number }>();
+    const seq = ++obSeqRef.current;
+
+    const inspect = (sideKey: "a" | "b", levels: Array<{ price: number; size: number }>) => {
+      for (const lv of levels.slice(0, 12)) {
+        const key = `${sideKey}:${lv.price}`;
+        nextMap.set(key, lv.size);
+        const old = prevMap.get(key);
+        if (prevMap.size > 0) {
+          if (old === undefined) {
+            deltas.set(key, { kind: "new", seq });
+          } else if (Math.abs(lv.size - old) > 1e-6) {
+            deltas.set(key, { kind: lv.size > old ? "up" : "down", seq });
+          }
+        }
+      }
+    };
+
+    inspect("a", activeBook.asks);
+    inspect("b", activeBook.bids);
+    prevObLevelsRef.current = nextMap;
+    if (deltas.size > 0) setObDeltaMap(deltas);
+  }, [activeBook]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -414,6 +483,16 @@ export default function App() {
             <span>Trade</span>
           </button>
           <button
+            className={`bp-rail-btn ${centerTab === "credit" ? "active" : ""}`}
+            onClick={() => setCenterTab("credit")}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <rect x="2" y="5" width="20" height="14" rx="2" />
+              <path d="M2 10h20" />
+            </svg>
+            <span>Credit</span>
+          </button>
+          <button
             className={`bp-rail-btn ${centerTab === "funding" ? "active" : ""}`}
             onClick={() => setCenterTab("funding")}
           >
@@ -478,6 +557,7 @@ export default function App() {
           <div className="bp-topbar-left">
             {QUICK_MARKETS.map((m) => {
               const mid = books[m]?.midPrice ?? tokens.find((t) => t.symbol === m)?.midPrice;
+              const mTick = marketTicks[m];
               return (
                 <button
                   key={m}
@@ -486,7 +566,12 @@ export default function App() {
                 >
                   <span>{m}</span>
                   {mid && mid > 0 ? (
-                    <span className="bp-mkt-pill-px mono">
+                    <span
+                      key={`mp-${m}-${mTick?.seq ?? 0}`}
+                      className={`bp-mkt-pill-px mono ${
+                        mTick?.dir === "up" ? "tick-up" : mTick?.dir === "down" ? "tick-down" : ""
+                      }`}
+                    >
                       ${mid >= 1000 ? Math.round(mid).toLocaleString() : fmtPrice(mid)}
                     </span>
                   ) : null}
@@ -578,66 +663,46 @@ export default function App() {
         {/* Main Workspace: Left (Prime Hero + Ticker + Chart/Book + Bottom Drawer) | Right (Ticket) */}
         <div className="bp-workspace">
           <div className="bp-left-col">
-            {/* Prime Broker Portfolio Hero Bar */}
-            <div
-              className="bp-card"
-              style={{
-                padding: "8px 14px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 12,
-                flexWrap: "wrap",
-                background: "linear-gradient(90deg, rgba(0, 194, 120, 0.08) 0%, var(--bg-card) 45%, rgba(76, 148, 255, 0.07) 100%)",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 18, flexWrap: "wrap" }}>
-                <div>
-                  <div className="c-low" style={{ fontSize: 10, letterSpacing: "0.04em", textTransform: "uppercase" }}>
-                    Unified Prime Equity
-                  </div>
-                  <div className="mono" style={{ fontSize: 14, fontWeight: 700 }}>
+            {/* Prime Broker Portfolio Hero Bar (Flat Institutional Surface) */}
+            <div className="bp-card bp-prime-hero">
+              <div className="bp-hero-metrics">
+                <div className="bp-hero-metric">
+                  <span className="bp-hero-label">Unified Prime Equity</span>
+                  <span className="bp-hero-val mono">
                     {account ? fmtUsd(account.margin.equityUsd) : "—"}
-                  </div>
+                  </span>
                 </div>
-                <div>
-                  <div className="c-low" style={{ fontSize: 10, letterSpacing: "0.04em", textTransform: "uppercase" }}>
-                    Margin Saved (Netting)
-                  </div>
-                  <div className="mono c-green" style={{ fontSize: 14, fontWeight: 700 }}>
+                <div className="bp-hero-metric">
+                  <span className="bp-hero-label">Margin Saved (Netting)</span>
+                  <span className="bp-hero-val mono c-green">
                     {account ? `${fmtUsd(account.margin.capitalSavedUsd)} (${account.margin.capitalSavedPct.toFixed(1)}%)` : "—"}
-                  </div>
+                  </span>
                 </div>
-                <div>
-                  <div className="c-low" style={{ fontSize: 10, letterSpacing: "0.04em", textTransform: "uppercase" }}>
-                    Prime Credit Available
-                  </div>
-                  <div className="mono c-blue" style={{ fontSize: 14, fontWeight: 700 }}>
+                <div className="bp-hero-metric">
+                  <span className="bp-hero-label">Prime Credit Available</span>
+                  <span className="bp-hero-val mono" style={{ color: "var(--accent-blue)" }}>
                     {primeCredit ? fmtUsd(primeCredit.availableCreditUsd) : "—"}
                     {primeCredit && primeCredit.borrowedUsdc > 0 && (
                       <span className="c-low" style={{ fontSize: 10.5, fontWeight: 500, marginLeft: 5 }}>
                         (Debt {fmtUsd(primeCredit.borrowedUsdc)})
                       </span>
                     )}
-                  </div>
+                  </span>
                 </div>
-                <div>
-                  <div className="c-low" style={{ fontSize: 10, letterSpacing: "0.04em", textTransform: "uppercase" }}>
-                    Collateral Carry
-                  </div>
-                  <div className="mono c-green" style={{ fontSize: 14, fontWeight: 700 }}>
+                <div className="bp-hero-metric">
+                  <span className="bp-hero-label">Collateral Carry</span>
+                  <span className="bp-hero-val mono c-green">
                     {primeCredit ? `+${primeCredit.blendedCollateralYieldAprPct.toFixed(2)}% APY` : "—"}
-                  </div>
+                  </span>
                 </div>
               </div>
 
-              <div style={{ display: "flex", gap: 6 }}>
+              <div className="bp-seg-tabs">
                 <button
                   className={`bp-seg-tab ${centerTab === "credit" ? "active" : ""}`}
-                  style={{ color: "var(--green)" }}
                   onClick={() => setCenterTab("credit")}
                 >
-                  Prime Credit & Collateral
+                  Prime Credit
                 </button>
                 <button
                   className={`bp-seg-tab ${centerTab === "treasury" ? "active" : ""}`}
@@ -684,8 +749,19 @@ export default function App() {
 
               <div className="bp-ticker-stats">
                 <div className="bp-stat">
-                  <span className="bp-stat-big mono c-green">
+                  <span
+                    key={`tmid-${symbol}-${priceTick.seq}`}
+                    className={`bp-stat-big mono ${
+                      priceTick.dir === "down" ? "c-red tick-down" : priceTick.dir === "up" ? "c-green tick-up" : "c-green"
+                    }`}
+                    style={{ padding: "0 4px", marginLeft: -4 }}
+                  >
                     {fmtPrice(activeBook?.midPrice)}
+                    {priceTick.dir && (
+                      <span className="bp-tick-arrow">
+                        {priceTick.dir === "up" ? "▲" : "▼"}
+                      </span>
+                    )}
                   </span>
                   <span className="bp-stat-label mono">
                     4-Venue Mid
@@ -1052,34 +1128,52 @@ export default function App() {
                     </div>
 
                     <div className="bp-book-rows mono">
-                      {asksView.map((lv, idx) => (
-                        <div
-                          key={`a-${idx}-${lv.price}`}
-                          className="bp-book-row"
-                          onClick={() => {
-                            setSide("buy");
-                            setSizeInput(fmtSize(lv.size));
-                          }}
-                        >
+                      {asksView.map((lv, idx) => {
+                        const delta = obDeltaMap.get(`a:${lv.price}`);
+                        const rowAnim = delta?.kind === "new" ? "ob-flash-ask" : "";
+                        const sizeAnim = delta?.kind === "up" ? "ob-size-up" : delta?.kind === "down" ? "ob-size-down" : "";
+                        return (
                           <div
-                            className="bp-depth-bar ask"
-                            style={{ width: `${Math.min(100, (lv.cum / maxCum) * 100)}%` }}
-                          />
-                          <span className="px-cell c-red">
-                            {fmtPrice(lv.price)}
-                            <span className={`bp-venue-tag ${lv.venue}`}>
-                              {VENUE_LABELS[lv.venue].short[0]}
+                            key={`a-${idx}-${lv.price}-${delta?.kind === "new" ? delta.seq : 0}`}
+                            className={`bp-book-row ${rowAnim}`}
+                            onClick={() => {
+                              setSide("buy");
+                              setSizeInput(fmtSize(lv.size));
+                            }}
+                          >
+                            <div
+                              className="bp-depth-bar ask"
+                              style={{ width: `${Math.min(100, (lv.cum / maxCum) * 100)}%` }}
+                            />
+                            <span className="px-cell c-red">
+                              {fmtPrice(lv.price)}
+                              <span className={`bp-venue-tag ${lv.venue}`}>
+                                {VENUE_LABELS[lv.venue].short[0]}
+                              </span>
                             </span>
-                          </span>
-                          <span>{fmtSize(lv.size)}</span>
-                          <span className="c-muted">{fmtSize(lv.cum)}</span>
-                        </div>
-                      ))}
+                            <span key={`as-${lv.price}-${delta?.seq ?? 0}`} className={sizeAnim}>
+                              {fmtSize(lv.size)}
+                            </span>
+                            <span className="c-muted">{fmtSize(lv.cum)}</span>
+                          </div>
+                        );
+                      })}
                     </div>
 
                     <div className="bp-book-mid mono">
-                      <span style={{ fontSize: 15, fontWeight: 700 }} className="c-green">
+                      <span
+                        key={`obmid-${symbol}-${priceTick.seq}`}
+                        style={{ fontSize: 15, fontWeight: 700, padding: "1px 5px", marginLeft: -5 }}
+                        className={
+                          priceTick.dir === "down" ? "c-red tick-down" : priceTick.dir === "up" ? "c-green tick-up" : "c-green"
+                        }
+                      >
                         {fmtPrice(activeBook?.midPrice)}
+                        {priceTick.dir && (
+                          <span className="bp-tick-arrow">
+                            {priceTick.dir === "up" ? "▲" : "▼"}
+                          </span>
+                        )}
                       </span>
                       <span className="c-low" style={{ fontSize: 11 }}>
                         {activeBook ? `${activeBook.spreadBps.toFixed(2)} bps` : "—"}
@@ -1087,29 +1181,36 @@ export default function App() {
                     </div>
 
                     <div className="bp-book-rows mono">
-                      {bidsView.map((lv, idx) => (
-                        <div
-                          key={`b-${idx}-${lv.price}`}
-                          className="bp-book-row"
-                          onClick={() => {
-                            setSide("sell");
-                            setSizeInput(fmtSize(lv.size));
-                          }}
-                        >
+                      {bidsView.map((lv, idx) => {
+                        const delta = obDeltaMap.get(`b:${lv.price}`);
+                        const rowAnim = delta?.kind === "new" ? "ob-flash-bid" : "";
+                        const sizeAnim = delta?.kind === "up" ? "ob-size-up" : delta?.kind === "down" ? "ob-size-down" : "";
+                        return (
                           <div
-                            className="bp-depth-bar bid"
-                            style={{ width: `${Math.min(100, (lv.cum / maxCum) * 100)}%` }}
-                          />
-                          <span className="px-cell c-green">
-                            {fmtPrice(lv.price)}
-                            <span className={`bp-venue-tag ${lv.venue}`}>
-                              {VENUE_LABELS[lv.venue].short[0]}
+                            key={`b-${idx}-${lv.price}-${delta?.kind === "new" ? delta.seq : 0}`}
+                            className={`bp-book-row ${rowAnim}`}
+                            onClick={() => {
+                              setSide("sell");
+                              setSizeInput(fmtSize(lv.size));
+                            }}
+                          >
+                            <div
+                              className="bp-depth-bar bid"
+                              style={{ width: `${Math.min(100, (lv.cum / maxCum) * 100)}%` }}
+                            />
+                            <span className="px-cell c-green">
+                              {fmtPrice(lv.price)}
+                              <span className={`bp-venue-tag ${lv.venue}`}>
+                                {VENUE_LABELS[lv.venue].short[0]}
+                              </span>
                             </span>
-                          </span>
-                          <span>{fmtSize(lv.size)}</span>
-                          <span className="c-muted">{fmtSize(lv.cum)}</span>
-                        </div>
-                      ))}
+                            <span key={`bs-${lv.price}-${delta?.seq ?? 0}`} className={sizeAnim}>
+                              {fmtSize(lv.size)}
+                            </span>
+                            <span className="c-muted">{fmtSize(lv.cum)}</span>
+                          </div>
+                        );
+                      })}
                     </div>
 
                     {/* Backpack signature Bid/Ask Ratio Bar */}
