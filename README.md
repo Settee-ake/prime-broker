@@ -52,10 +52,14 @@ Copy `.env.example` to `.env` and fill in your Mainnet credentials:
 2. **Privy.io Consumer Accounts:** Set `VITE_PRIVY_APP_ID` in `apps/web/.env` (from [dashboard.privy.io](https://dashboard.privy.io) with Solana embedded wallets enabled).
 3. **Pacifica Live Execution:** Set `PACIFICA_ACCOUNT`, `PACIFICA_AGENT_WALLET`, and `PACIFICA_AGENT_PRIVATE_KEY` in `.env` (defaults to `https://api.pacifica.fi/api/v1`).
 
+## Deploying
+
+See [`DEPLOY.md`](DEPLOY.md) for Render / Fly.io / Docker, and [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) for the 2-minute demo.
+
 ## Verification & Tests
 
 ```bash
 pnpm test:program   # 4/4 Rust unit tests (net-delta margin, liquidation, SPL transfer encoding)
-pnpm test:engine    # 2/2 TypeScript SOR & margin parity tests
+pnpm test:engine    # 23 TypeScript tests (SOR, margin, credit, execution, auth, vault tx, solvency, storage)
 pnpm build          # Full monorepo TypeScript + Vite production build
 ```
