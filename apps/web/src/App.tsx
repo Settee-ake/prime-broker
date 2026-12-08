@@ -84,6 +84,18 @@ function shortAddr(addr?: string | null) {
   return `${addr.slice(0, 4)}…${addr.slice(-4)}`;
 }
 
+type CenterTab = "chart" | "credit" | "funding" | "stress" | "treasury" | "solvency" | "info";
+
+const NAV_ITEMS: Array<{ tab: CenterTab; label: string; title: string; hint: string }> = [
+  { tab: "chart", label: "Trade", title: `Chart`, hint: "Smart-routed trading across 4 venues" },
+  { tab: "credit", label: "Credit", title: "Prime Credit", hint: "Multi-collateral margin & USDC borrowing" },
+  { tab: "funding", label: "Earn", title: "Funding Yield", hint: "Cross-venue funding arbitrage" },
+  { tab: "stress", label: "Risk", title: "Stress Lab", hint: "Liquidation stress test" },
+  { tab: "treasury", label: "Treasury", title: "Omnibus Treasury & Risk", hint: "Venue collateral, keeper & leg-risk" },
+  { tab: "solvency", label: "Proof", title: "Proof of Solvency", hint: "Merkle-verified reserves" },
+  { tab: "info", label: "Vault", title: "Prime Vault", hint: "On-chain vault & PDAs" },
+];
+
 export default function App() {
   const auth = usePrimeAuth();
   const [theme, setTheme] = useState<"dark" | "light">("dark");
@@ -94,7 +106,7 @@ export default function App() {
   const [account, setAccount] = useState<PrimeAccountState | null>(null);
 
   // Backpack-style workspace tabs
-  const [centerTab, setCenterTab] = useState<"chart" | "credit" | "funding" | "stress" | "treasury" | "solvency" | "info">("chart");
+  const [centerTab, setCenterTab] = useState<CenterTab>("chart");
   const [primeCredit, setPrimeCredit] = useState<PrimeCreditSummary | null>(null);
   const [bookTab, setBookTab] = useState<"book" | "venues">("book");
   const [drawerTab, setDrawerTab] = useState<"positions" | "balances" | "history" | "pda">("positions");
@@ -464,141 +476,36 @@ export default function App() {
 
   return (
     <div className="bp-shell">
-      {/* Left Icon Rail (Backpack signature) */}
-      <aside className="bp-rail">
-        <div className="bp-rail-top">
-          <div
-            className="bp-logo"
-            title="Solana Prime Broker"
-            onClick={() => setCenterTab("chart")}
-          >
-            P
-          </div>
-          <button
-            className={`bp-rail-btn ${centerTab === "chart" ? "active" : ""}`}
-            onClick={() => setCenterTab("chart")}
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M3 3v18h18" />
-              <path d="m7 14 4-4 3 3 5-6" />
-            </svg>
-            <span>Trade</span>
-          </button>
-          <button
-            className={`bp-rail-btn ${centerTab === "credit" ? "active" : ""}`}
-            onClick={() => setCenterTab("credit")}
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <rect x="2" y="5" width="20" height="14" rx="2" />
-              <path d="M2 10h20" />
-            </svg>
-            <span>Credit</span>
-          </button>
-          <button
-            className={`bp-rail-btn ${centerTab === "funding" ? "active" : ""}`}
-            onClick={() => setCenterTab("funding")}
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <circle cx="12" cy="12" r="9" />
-              <path d="M12 7v10M9 10h6M9 14h6" />
-            </svg>
-            <span>Earn</span>
-          </button>
-          <button
-            className={`bp-rail-btn ${centerTab === "stress" ? "active" : ""}`}
-            onClick={() => setCenterTab("stress")}
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-            </svg>
-            <span>Risk</span>
-          </button>
-          <button
-            className={`bp-rail-btn ${centerTab === "solvency" ? "active" : ""}`}
-            onClick={() => setCenterTab("solvency")}
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M12 3v18M5 7h14M5 7l-3 6a3 3 0 0 0 6 0zM19 7l-3 6a3 3 0 0 0 6 0z" />
-            </svg>
-            <span>Proof</span>
-          </button>
-          <button
-            className={`bp-rail-btn ${drawerTab === "pda" ? "active" : ""}`}
-            onClick={() => setDrawerTab("pda")}
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <rect x="3" y="5" width="18" height="14" rx="3" />
-              <path d="M3 10h18" />
-            </svg>
-            <span>Vault</span>
-          </button>
-        </div>
-
-        <div className="bp-rail-bottom">
-          <button
-            className="bp-rail-btn"
-            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-            title="Toggle Dark / Light Theme"
-          >
-            {theme === "dark" ? (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
-              </svg>
-            ) : (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-              </svg>
-            )}
-            <span>{theme === "dark" ? "Light" : "Dark"}</span>
-          </button>
-          <div
-            title={account?.solanaConnected ? "Solana Prime Vault Live" : "Solana Offline"}
-            style={{ padding: "6px 0" }}
-          >
-            <span className={`bp-dot ${account?.solanaConnected ? "green" : "red"}`} />
-          </div>
-        </div>
-      </aside>
-
       {/* Main Column */}
       <div className="bp-main">
         {/* Top Bar (52px) */}
         <header className="bp-topbar">
           <div className="bp-topbar-left">
-            {QUICK_MARKETS.map((m) => {
-              const mid = books[m]?.midPrice ?? tokens.find((t) => t.symbol === m)?.midPrice;
-              const mTick = marketTicks[m];
-              return (
+            <div className="bp-logo" title="Solana Prime Broker" onClick={() => setCenterTab("chart")}>
+              P
+            </div>
+            <nav className="bp-nav">
+              {NAV_ITEMS.map((item) => (
                 <button
-                  key={m}
-                  className={`bp-mkt-pill ${symbol === m ? "active" : ""}`}
-                  onClick={() => selectMarket(m)}
+                  key={item.tab}
+                  className={`bp-nav-btn ${centerTab === item.tab ? "active" : ""}`}
+                  onClick={() => {
+                    setCenterTab(item.tab);
+                    if (item.tab === "info") setDrawerTab("pda");
+                  }}
+                  title={item.hint}
                 >
-                  <span>{m}</span>
-                  {mid && mid > 0 ? (
-                    <span
-                      key={`mp-${m}-${mTick?.seq ?? 0}`}
-                      className={`bp-mkt-pill-px mono ${
-                        mTick?.dir === "up" ? "tick-up" : mTick?.dir === "down" ? "tick-down" : ""
-                      }`}
-                    >
-                      ${mid >= 1000 ? Math.round(mid).toLocaleString() : fmtPrice(mid)}
-                    </span>
-                  ) : null}
+                  {item.label}
                 </button>
-              );
-            })}
-            <button
-              className="bp-mkt-pill bp-mkt-more"
-              onClick={() => setPickerOpen(true)}
-              title="Browse all 24 Solana perp markets"
-            >
-              <span>All {tokens.length || ALL_MARKETS.length} ▾</span>
-            </button>
+              ))}
+            </nav>
           </div>
 
           <div className="bp-topbar-right">
+            <span
+              className={`bp-dot ${account?.solanaConnected ? "green" : "red"}`}
+              title={account?.solanaConnected ? "Solana Prime Vault live" : "Prime Vault program not deployed / RPC offline"}
+            />
             <button
               className="bp-pill-secondary"
               style={{ color: "var(--green)", borderColor: "rgba(0, 194, 120, 0.35)" }}
@@ -708,26 +615,6 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="bp-seg-tabs">
-                <button
-                  className={`bp-seg-tab ${centerTab === "credit" ? "active" : ""}`}
-                  onClick={() => setCenterTab("credit")}
-                >
-                  Prime Credit
-                </button>
-                <button
-                  className={`bp-seg-tab ${centerTab === "treasury" ? "active" : ""}`}
-                  onClick={() => setCenterTab("treasury")}
-                >
-                  Omnibus & Risk
-                </button>
-                <button
-                  className={`bp-seg-tab ${centerTab === "solvency" ? "active" : ""}`}
-                  onClick={() => setCenterTab("solvency")}
-                >
-                  Proof of Solvency
-                </button>
-              </div>
             </div>
 
             {/* Market Stats Ribbon */}
@@ -830,50 +717,9 @@ export default function App() {
               {/* Chart & Analytics Card */}
               <div className="bp-card" style={{ display: "flex", flexDirection: "column" }}>
                 <div className="bp-card-head">
-                  <div className="bp-seg-tabs">
-                    <button
-                      className={`bp-seg-tab ${centerTab === "chart" ? "active" : ""}`}
-                      onClick={() => setCenterTab("chart")}
-                    >
-                      Chart
-                    </button>
-                    <button
-                      className={`bp-seg-tab ${centerTab === "credit" ? "active" : ""}`}
-                      onClick={() => setCenterTab("credit")}
-                    >
-                      Prime Credit
-                    </button>
-                    <button
-                      className={`bp-seg-tab ${centerTab === "funding" ? "active" : ""}`}
-                      onClick={() => setCenterTab("funding")}
-                    >
-                      Funding Yield
-                    </button>
-                    <button
-                      className={`bp-seg-tab ${centerTab === "stress" ? "active" : ""}`}
-                      onClick={() => setCenterTab("stress")}
-                    >
-                      Stress Lab
-                    </button>
-                    <button
-                      className={`bp-seg-tab ${centerTab === "treasury" ? "active" : ""}`}
-                      onClick={() => setCenterTab("treasury")}
-                    >
-                      Treasury & Risk
-                    </button>
-                    <button
-                      className={`bp-seg-tab ${centerTab === "solvency" ? "active" : ""}`}
-                      onClick={() => setCenterTab("solvency")}
-                    >
-                      Solvency
-                    </button>
-                    <button
-                      className={`bp-seg-tab ${centerTab === "info" ? "active" : ""}`}
-                      onClick={() => setCenterTab("info")}
-                    >
-                      Prime Info
-                    </button>
-                  </div>
+                  <span className="bp-card-title">
+                    {NAV_ITEMS.find((n) => n.tab === centerTab)?.title ?? "Chart"}
+                  </span>
 
                   {centerTab === "chart" && (
                     <button
