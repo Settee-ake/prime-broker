@@ -3,31 +3,35 @@ export const ALL_VENUES: VenueId[] = ["phoenix", "pacifica", "backpack", "imperi
 
 export const VENUE_LABELS: Record<
   VenueId,
-  { short: string; name: string; color: string; path: string }
+  { short: string; name: string; color: string; path: string; logoUrl: string }
 > = {
   phoenix: {
     short: "PHX",
     name: "Phoenix Perps",
-    color: "#9945FF",
+    color: "#FFA548",
     path: "Solana Pinocchio CPI",
+    logoUrl: "/venues/phoenix.svg",
   },
   pacifica: {
     short: "PAC",
     name: "Pacifica",
     color: "#14F195",
     path: "Ed25519 Agent Omnibus",
+    logoUrl: "/venues/pacifica.png",
   },
   backpack: {
     short: "BPK",
     name: "Backpack",
     color: "#E33E3F",
     path: "Backpack Perp CLOB",
+    logoUrl: "/venues/backpack.png",
   },
   imperial: {
     short: "IMP",
     name: "Imperial Armada",
     color: "#3B82F6",
     path: "Imperial Armada CLOB",
+    logoUrl: "/venues/imperial.png",
   },
 };
 

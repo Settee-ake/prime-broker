@@ -783,9 +783,13 @@ export default function App() {
                 </div>
                 {ALL_VENUES.map((v) => {
                   const snap = activeBook?.venues?.[v];
+                  const meta = VENUE_LABELS[v];
                   return (
                     <div key={v} className="bp-stat">
-                      <span className="bp-stat-label">{VENUE_LABELS[v].short}</span>
+                      <span className="bp-stat-label" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        <img src={meta.logoUrl} alt={meta.name} className="bp-venue-logo-xs" />
+                        {meta.short}
+                      </span>
                       <span className="bp-stat-val mono" style={{ display: "flex", alignItems: "center", gap: 4 }}>
                         <span className={`bp-dot ${snap?.healthy ? "green" : "red"}`} />
                         {snap?.healthy ? `${snap.latencyMs}ms` : "—"}
@@ -1147,9 +1151,12 @@ export default function App() {
                             />
                             <span className="px-cell c-red">
                               {fmtPrice(lv.price)}
-                              <span className={`bp-venue-tag ${lv.venue}`}>
-                                {VENUE_LABELS[lv.venue].short[0]}
-                              </span>
+                              <img
+                                src={VENUE_LABELS[lv.venue].logoUrl}
+                                alt={VENUE_LABELS[lv.venue].name}
+                                title={VENUE_LABELS[lv.venue].name}
+                                className="bp-venue-logo-xs"
+                              />
                             </span>
                             <span key={`as-${lv.price}-${delta?.seq ?? 0}`} className={sizeAnim}>
                               {fmtSize(lv.size)}
@@ -1200,9 +1207,12 @@ export default function App() {
                             />
                             <span className="px-cell c-green">
                               {fmtPrice(lv.price)}
-                              <span className={`bp-venue-tag ${lv.venue}`}>
-                                {VENUE_LABELS[lv.venue].short[0]}
-                              </span>
+                              <img
+                                src={VENUE_LABELS[lv.venue].logoUrl}
+                                alt={VENUE_LABELS[lv.venue].name}
+                                title={VENUE_LABELS[lv.venue].name}
+                                className="bp-venue-logo-xs"
+                              />
                             </span>
                             <span key={`bs-${lv.price}-${delta?.seq ?? 0}`} className={sizeAnim}>
                               {fmtSize(lv.size)}
@@ -1233,7 +1243,8 @@ export default function App() {
                       return (
                         <div key={v} className="bp-kv-list">
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-                            <span style={{ fontWeight: 700, color: meta.color }}>
+                            <span style={{ fontWeight: 700, color: meta.color, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                              <img src={meta.logoUrl} alt={meta.name} className="bp-venue-logo" />
                               {meta.name}
                             </span>
                             <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11 }}>
@@ -1583,6 +1594,7 @@ export default function App() {
                           title={`${VENUE_LABELS[v].name} (${VENUE_LABELS[v].path})`}
                         >
                           <span className={`bp-dot ${healthy ? "green" : "red"}`} />
+                          <img src={VENUE_LABELS[v].logoUrl} alt={VENUE_LABELS[v].name} className="bp-venue-logo-xs" />
                           {VENUE_LABELS[v].short}
                         </button>
                       );
@@ -1654,6 +1666,7 @@ export default function App() {
                           }
                         }}
                       >
+                        <img src={VENUE_LABELS[v].logoUrl} alt={VENUE_LABELS[v].name} className="bp-venue-logo-xs" />
                         L {VENUE_LABELS[v].short}
                       </button>
                     ))}
@@ -1667,6 +1680,7 @@ export default function App() {
                         className={`bp-venue-chip ${hedgeShortVenue === v ? "active" : ""} ${v}`}
                         onClick={() => setHedgeShortVenue(v)}
                       >
+                        <img src={VENUE_LABELS[v].logoUrl} alt={VENUE_LABELS[v].name} className="bp-venue-logo-xs" />
                         S {VENUE_LABELS[v].short}
                       </button>
                     ))}

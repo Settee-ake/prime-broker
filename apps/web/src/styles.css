@@ -1380,6 +1380,23 @@ body {
   background: var(--bg-l3);
 }
 
+.bp-venue-logo {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  object-fit: contain;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.bp-venue-logo-xs {
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
 /* 24-Token Searchable Market Selector Modal */
 .bp-modal-backdrop {
   position: fixed;

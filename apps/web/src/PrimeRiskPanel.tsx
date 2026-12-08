@@ -211,8 +211,9 @@ export function PrimeRiskPanel(props: {
             return (
               <div key={v.venue} style={{ border: "1px solid var(--border)", borderRadius: 6, padding: "8px 10px", background: "var(--bg-card)" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-                  <span style={{ fontWeight: 700, fontSize: 12, color: meta.color }}>
-                    {meta.short} · {meta.name}
+                  <span style={{ fontWeight: 700, fontSize: 12, color: meta.color, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <img src={meta.logoUrl} alt={meta.name} className="bp-venue-logo" />
+                    {meta.name}
                   </span>
                   <span className="mono" style={{ fontSize: 10.5, color: v.liveExecutionConfigured ? "var(--green)" : "var(--text-low)" }}>
                     {v.liveExecutionConfigured ? "Keys Wired" : "Attested Mode"}
