@@ -12,7 +12,7 @@ use crate::error::PrimeError;
 use crate::state::{PHOENIX_TRADER_AUTHORITY_SEED, PrimeVaultConfig, VAULT_SEED};
 
 pub const VAULT_ACCOUNT_SPACE: usize = 256;
-pub const MARGIN_ACCOUNT_SPACE: usize = 1024;
+pub const MARGIN_ACCOUNT_SPACE: usize = 2048;
 const SYSTEM_PROGRAM_ID: Pubkey = [0u8; 32];
 
 #[derive(Debug, Clone, BorshSerialize, BorshDeserialize)]
@@ -113,7 +113,9 @@ pub fn process(accounts: &[AccountInfo], params: &InitVaultParams) -> ProgramRes
         initial_margin_bps: params.initial_margin_bps,
         maintenance_margin_bps: params.maintenance_margin_bps,
         hedge_basis_buffer_bps: params.hedge_basis_buffer_bps,
+        liquidation_penalty_bps: 250,
         total_deposits_usdc: 0,
+        insurance_fund_usdc: 0,
     };
 
     let serialized = borsh::to_vec(&config).map_err(|_| PrimeError::InvalidAccountData)?;

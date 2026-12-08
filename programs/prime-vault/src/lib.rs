@@ -13,9 +13,11 @@ use pinocchio::{ProgramResult, entrypoint, msg};
 use crate::error::PrimeError;
 use crate::instructions::{
     attest_pacifica_fill::{self, AttestPacificaFillParams},
+    attest_venue_fill::{self, AttestVenueFillParams},
     deposit_withdraw::{self, CollateralParams},
     execute_phoenix_cpi::{self, ExecutePhoenixOrderParams},
     init_vault::{self, InitVaultParams},
+    liquidate::{self, LiquidateParams},
 };
 
 pinocchio_pubkey::declare_id!("4Xq62F6CTHKGELMntrtNB6wmRVzqVorWb5k1gdRyMr7h");
@@ -29,6 +31,8 @@ pub enum PrimeInstruction {
     Withdraw,
     ExecutePhoenixOrder,
     AttestPacificaFill,
+    AttestVenueFill,
+    Liquidate,
 }
 
 impl PrimeInstruction {
@@ -47,6 +51,12 @@ impl PrimeInstruction {
         }
         if tag == compute_discriminant("global:attest_pacifica_fill") {
             return Some(Self::AttestPacificaFill);
+        }
+        if tag == compute_discriminant("global:attest_venue_fill") {
+            return Some(Self::AttestVenueFill);
+        }
+        if tag == compute_discriminant("global:liquidate") {
+            return Some(Self::Liquidate);
         }
         None
     }
@@ -95,6 +105,16 @@ pub fn process_instruction(
             let params = AttestPacificaFillParams::try_from_slice(payload)
                 .map_err(|_| PrimeError::InvalidInstructionData)?;
             attest_pacifica_fill::process(accounts, &params)
+        }
+        PrimeInstruction::AttestVenueFill => {
+            let params = AttestVenueFillParams::try_from_slice(payload)
+                .map_err(|_| PrimeError::InvalidInstructionData)?;
+            attest_venue_fill::process(accounts, &params)
+        }
+        PrimeInstruction::Liquidate => {
+            let params = LiquidateParams::try_from_slice(payload)
+                .map_err(|_| PrimeError::InvalidInstructionData)?;
+            liquidate::process(accounts, &params)
         }
     }
 }

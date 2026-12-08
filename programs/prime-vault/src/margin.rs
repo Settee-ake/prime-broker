@@ -8,13 +8,13 @@ const SCALE_E6: i128 = 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MarginSummary {
-    /// Total equity (collateral + unrealized PnL across both venues), 1e6 USD.
+    /// Total equity (collateral + unrealized PnL across all 4 venues), 1e6 USD.
     pub equity_e6: i64,
-    /// Sum of gross notional across both venues, 1e6 USD.
+    /// Sum of gross notional across all 4 venues, 1e6 USD.
     pub gross_notional_e6: u64,
-    /// Sum of net directional notional across venues, 1e6 USD.
+    /// Sum of net directional notional across all 4 venues, 1e6 USD.
     pub net_notional_e6: u64,
-    /// Offsetting hedged notional across Phoenix & Pacifica, 1e6 USD.
+    /// Offsetting hedged notional across Phoenix, Pacifica, Backpack & Imperial, 1e6 USD.
     pub hedged_notional_e6: u64,
     /// Initial margin required if traded in isolated venue accounts, 1e6 USD.
     pub isolated_initial_margin_e6: u64,
@@ -29,14 +29,25 @@ pub struct MarginSummary {
     pub is_liquidatable: bool,
 }
 
-/// Deterministic cross-venue net-delta margin calculation.
+fn leg_notional_and_upnl(base_e6: i64, entry_e6: u64, mark: i128) -> Result<(i128, i128), ProgramError> {
+    let base = base_e6 as i128;
+    let notional = base
+        .checked_mul(mark)
+        .ok_or(PrimeError::ArithmeticOverflow)?
+        / SCALE_E6;
+    let upnl = base
+        .checked_mul(mark - entry_e6 as i128)
+        .ok_or(PrimeError::ArithmeticOverflow)?
+        / SCALE_E6;
+    Ok((notional, upnl))
+}
+
+/// Deterministic 4-venue cross-margin net-delta calculation.
 ///
-/// For each active market:
-/// - `phoenix_notional = phoenix_base * mark`
-/// - `pacifica_notional = pacifica_base * mark`
-/// - `gross = |phoenix_notional| + |pacifica_notional|`
-/// - `net   = |phoenix_notional + pacifica_notional|`
-/// - `hedged = (gross - net) / 2` (the offsetting leg pair across venues)
+/// For each active market across Phoenix, Pacifica, Backpack, and Imperial:
+/// - `gross  = |phx| + |pac| + |bpk| + |imp|`
+/// - `net    = |phx + pac + bpk + imp|`
+/// - `hedged = (gross - net) / 2` (offsetting leg pairs across venues)
 ///
 /// Isolated IM = `gross * initial_margin_bps / 10_000`
 /// Unified IM  = `net * initial_margin_bps / 10_000 + hedged * hedge_basis_buffer_bps / 10_000`
@@ -52,31 +63,20 @@ pub fn compute_margin_summary(
     for pos in account.positions.iter().filter(|p| p.active) {
         let mark = pos.last_mark_e6 as i128;
 
-        let phx_notional = (pos.phoenix_base_e6 as i128)
-            .checked_mul(mark)
-            .ok_or(PrimeError::ArithmeticOverflow)?
-            / SCALE_E6;
-        let pac_notional = (pos.pacifica_base_e6 as i128)
-            .checked_mul(mark)
-            .ok_or(PrimeError::ArithmeticOverflow)?
-            / SCALE_E6;
-
-        let phx_upnl = (pos.phoenix_base_e6 as i128)
-            .checked_mul(mark - pos.phoenix_entry_e6 as i128)
-            .ok_or(PrimeError::ArithmeticOverflow)?
-            / SCALE_E6;
-        let pac_upnl = (pos.pacifica_base_e6 as i128)
-            .checked_mul(mark - pos.pacifica_entry_e6 as i128)
-            .ok_or(PrimeError::ArithmeticOverflow)?
-            / SCALE_E6;
+        let (phx_n, phx_u) = leg_notional_and_upnl(pos.phoenix_base_e6, pos.phoenix_entry_e6, mark)?;
+        let (pac_n, pac_u) = leg_notional_and_upnl(pos.pacifica_base_e6, pos.pacifica_entry_e6, mark)?;
+        let (bpk_n, bpk_u) = leg_notional_and_upnl(pos.backpack_base_e6, pos.backpack_entry_e6, mark)?;
+        let (imp_n, imp_u) = leg_notional_and_upnl(pos.imperial_base_e6, pos.imperial_entry_e6, mark)?;
 
         total_upnl = total_upnl
-            .checked_add(phx_upnl)
-            .and_then(|v| v.checked_add(pac_upnl))
+            .checked_add(phx_u)
+            .and_then(|v| v.checked_add(pac_u))
+            .and_then(|v| v.checked_add(bpk_u))
+            .and_then(|v| v.checked_add(imp_u))
             .ok_or(PrimeError::ArithmeticOverflow)?;
 
-        let gross = phx_notional.abs() + pac_notional.abs();
-        let net = (phx_notional + pac_notional).abs();
+        let gross = phx_n.abs() + pac_n.abs() + bpk_n.abs() + imp_n.abs();
+        let net = (phx_n + pac_n + bpk_n + imp_n).abs();
         let hedged = (gross - net) / 2;
 
         total_gross += gross;
@@ -115,6 +115,7 @@ pub fn compute_margin_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{MAX_MARKETS, VenueCode};
 
     fn default_config() -> PrimeVaultConfig {
         PrimeVaultConfig {
@@ -125,7 +126,9 @@ mod tests {
             initial_margin_bps: 1000,     // 10% (10x)
             maintenance_margin_bps: 500,  // 5%
             hedge_basis_buffer_bps: 150,  // 1.5% on offsetting cross-venue legs
+            liquidation_penalty_bps: 250, // 2.5%
             total_deposits_usdc: 0,
+            insurance_fund_usdc: 0,
         }
     }
 
@@ -135,8 +138,6 @@ mod tests {
         let mut acct = UserMarginAccount::new([9u8; 32]);
         acct.collateral_usdc = 5_000_000_000; // $5,000 USDC
 
-        // Long 100 SOL on Phoenix @ $60 + Short 100 SOL on Pacifica @ $60
-        // Gross notional = $12,000 ($6k + $6k). Net notional = $0. Hedged = $6,000.
         let pos = acct.get_or_create_market_mut(0).unwrap();
         pos.phoenix_base_e6 = 100_000_000;
         pos.phoenix_entry_e6 = 60_000_000;
@@ -146,25 +147,52 @@ mod tests {
 
         let summary = compute_margin_summary(&cfg, &acct).unwrap();
 
-        assert_eq!(summary.gross_notional_e6, 12_000_000_000); // $12,000
+        assert_eq!(summary.gross_notional_e6, 12_000_000_000);
         assert_eq!(summary.net_notional_e6, 0);
-        assert_eq!(summary.hedged_notional_e6, 6_000_000_000); // $6,000
-        // Isolated IM = 10% of $12,000 = $1,200
+        assert_eq!(summary.hedged_notional_e6, 6_000_000_000);
         assert_eq!(summary.isolated_initial_margin_e6, 1_200_000_000);
-        // Unified IM = 0 + 1.5% of $6,000 = $90
         assert_eq!(summary.unified_initial_margin_e6, 90_000_000);
-        // Capital saved = $1,110 (92.5% margin reduction!)
         assert_eq!(summary.capital_saved_e6, 1_110_000_000);
         assert!(!summary.is_liquidatable);
+    }
+
+    #[test]
+    fn four_venue_backpack_imperial_hedge_nets_92_5_percent() {
+        let cfg = default_config();
+        let mut acct = UserMarginAccount::new([9u8; 32]);
+        acct.collateral_usdc = 5_000_000_000;
+
+        let pos = acct.get_or_create_market_mut(5).unwrap(); // JUP-PERP
+        pos.apply_venue_fill(VenueCode::Backpack, 1_000_000_000, 1_000_000).unwrap(); // +1000 @ $1
+        pos.apply_venue_fill(VenueCode::Imperial, -1_000_000_000, 1_000_000).unwrap(); // -1000 @ $1
+
+        let summary = compute_margin_summary(&cfg, &acct).unwrap();
+        assert_eq!(summary.gross_notional_e6, 2_000_000_000); // $2,000
+        assert_eq!(summary.net_notional_e6, 0);
+        assert_eq!(summary.hedged_notional_e6, 1_000_000_000); // $1,000
+        assert_eq!(summary.isolated_initial_margin_e6, 200_000_000); // $200
+        assert_eq!(summary.unified_initial_margin_e6, 15_000_000); // $15
+        assert_eq!(summary.capital_saved_e6, 185_000_000); // $185 (92.5%)
+    }
+
+    #[test]
+    fn supports_all_24_markets_and_fits_in_account_space() {
+        let mut acct = UserMarginAccount::new([7u8; 32]);
+        for m in 0..MAX_MARKETS {
+            let pos = acct.get_or_create_market_mut(m as u16).unwrap();
+            pos.apply_venue_fill(VenueCode::Phoenix, 1_000_000, 10_000_000).unwrap();
+        }
+        assert!(acct.get_or_create_market_mut(99).is_err());
+        let encoded = borsh::to_vec(&acct).unwrap();
+        assert!(encoded.len() <= crate::instructions::init_vault::MARGIN_ACCOUNT_SPACE);
     }
 
     #[test]
     fn directional_split_order_matches_isolated_margin() {
         let cfg = default_config();
         let mut acct = UserMarginAccount::new([9u8; 32]);
-        acct.collateral_usdc = 2_000_000_000; // $2,000
+        acct.collateral_usdc = 2_000_000_000;
 
-        // Long 60 SOL on Phoenix + Long 40 SOL on Pacifica @ $60
         let pos = acct.get_or_create_market_mut(0).unwrap();
         pos.phoenix_base_e6 = 60_000_000;
         pos.phoenix_entry_e6 = 60_000_000;
@@ -173,7 +201,6 @@ mod tests {
         pos.last_mark_e6 = 60_000_000;
 
         let summary = compute_margin_summary(&cfg, &acct).unwrap();
-
         assert_eq!(summary.gross_notional_e6, 6_000_000_000);
         assert_eq!(summary.net_notional_e6, 6_000_000_000);
         assert_eq!(summary.hedged_notional_e6, 0);
@@ -186,10 +213,8 @@ mod tests {
     fn liquidation_triggers_when_equity_drops_below_mm() {
         let cfg = default_config();
         let mut acct = UserMarginAccount::new([9u8; 32]);
-        acct.collateral_usdc = 400_000_000; // $400
+        acct.collateral_usdc = 400_000_000;
 
-        // Long 100 SOL @ $60 ($6,000 notional), mark drops to $58 -> -$200 uPnL -> $200 equity
-        // MM = 5% of $5,800 = $290 -> liquidatable!
         let pos = acct.get_or_create_market_mut(0).unwrap();
         pos.phoenix_base_e6 = 100_000_000;
         pos.phoenix_entry_e6 = 60_000_000;

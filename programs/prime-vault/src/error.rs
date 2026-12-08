@@ -14,6 +14,8 @@ pub enum PrimeError {
     InvalidAccountData = 6008,
     AlreadyInitialized = 6009,
     InvalidProgramId = 6010,
+    AccountNotLiquidatable = 6011,
+    InvalidVenueCode = 6012,
 }
 
 impl From<PrimeError> for ProgramError {

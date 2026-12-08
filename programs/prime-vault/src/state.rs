@@ -3,7 +3,8 @@ use pinocchio::program_error::ProgramError;
 
 use crate::error::PrimeError;
 
-pub const MAX_MARKETS: usize = 8;
+/// Synchronized with the 24-market Prime Broker engine registry.
+pub const MAX_MARKETS: usize = 24;
 pub const VAULT_SEED: &[u8] = b"prime_vault";
 pub const MARGIN_SEED: &[u8] = b"margin";
 pub const PHOENIX_TRADER_AUTHORITY_SEED: &[u8] = b"phoenix_authority";
@@ -14,12 +15,35 @@ pub const MAINNET_USDC_MINT: [u8; 32] =
 pub const SPL_TOKEN_PROGRAM_ID: [u8; 32] =
     pinocchio_pubkey::pubkey!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 
+/// Supported execution venues in the Prime Broker network.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[borsh(use_discriminant = true)]
+pub enum VenueCode {
+    Phoenix = 0,
+    Pacifica = 1,
+    Backpack = 2,
+    Imperial = 3,
+}
+
+impl VenueCode {
+    pub fn from_u8(val: u8) -> Result<Self, ProgramError> {
+        match val {
+            0 => Ok(Self::Phoenix),
+            1 => Ok(Self::Pacifica),
+            2 => Ok(Self::Backpack),
+            3 => Ok(Self::Imperial),
+            _ => Err(PrimeError::InvalidVenueCode.into()),
+        }
+    }
+}
+
 /// Global Prime Broker vault configuration PDA (`[b"prime_vault"]`).
 #[derive(Debug, Clone, BorshSerialize, BorshDeserialize, PartialEq, Eq)]
 pub struct PrimeVaultConfig {
     pub initialized: bool,
     pub admin: [u8; 32],
-    /// Authorized off-chain Prime Broker keeper/attester for Pacifica omnibus fills.
+    /// Authorized off-chain Prime Broker keeper/attester for omnibus fills.
     pub keeper: [u8; 32],
     /// Vault PDA bump used to sign Phoenix Perps CPI calls.
     pub phoenix_authority_bump: u8,
@@ -29,42 +53,92 @@ pub struct PrimeVaultConfig {
     pub maintenance_margin_bps: u16,
     /// Cross-venue basis/legging buffer on offsetting hedged notional in bps (e.g., 150 = 1.5%).
     pub hedge_basis_buffer_bps: u16,
+    /// Liquidation penalty in bps (e.g., 250 = 2.5%, split 50/50 insurance fund + liquidator).
+    pub liquidation_penalty_bps: u16,
     /// Total unified USDC deposits tracked by the vault (6 decimals).
     pub total_deposits_usdc: u64,
+    /// Protocol insurance fund accumulated from liquidations (6 decimals).
+    pub insurance_fund_usdc: u64,
 }
 
-/// Per-market cross-venue position state for a single user.
+/// Per-market 4-venue position state for a single user.
 /// Signed base sizes use 1e6 fixed-point units (+ = long, - = short).
 /// Mark & entry prices use 1e6 fixed-point USD units.
 #[derive(Debug, Clone, Copy, Default, BorshSerialize, BorshDeserialize, PartialEq, Eq)]
 pub struct MarketExposure {
-    /// Market ID (0 = SOL-PERP, 1 = BTC-PERP, 2 = ETH-PERP, etc.)
+    /// Market ID (0..23 matching SUPPORTED_MARKETS)
     pub market_id: u16,
     pub active: bool,
-    /// Signed base position on Phoenix Perps (1e6 units).
+    /// Signed base positions across all 4 integrated venues (1e6 units).
     pub phoenix_base_e6: i64,
-    /// Signed base position on Pacifica (1e6 units).
     pub pacifica_base_e6: i64,
-    /// Average entry price on Phoenix (1e6 USD).
+    pub backpack_base_e6: i64,
+    pub imperial_base_e6: i64,
+    /// Average entry prices across all 4 venues (1e6 USD).
     pub phoenix_entry_e6: u64,
-    /// Average entry price on Pacifica (1e6 USD).
     pub pacifica_entry_e6: u64,
+    pub backpack_entry_e6: u64,
+    pub imperial_entry_e6: u64,
     /// Latest oracle/mark price (1e6 USD).
     pub last_mark_e6: u64,
 }
 
+impl MarketExposure {
+    pub fn apply_venue_fill(
+        &mut self,
+        venue: VenueCode,
+        base_delta_e6: i64,
+        fill_price_e6: u64,
+    ) -> Result<(), ProgramError> {
+        match venue {
+            VenueCode::Phoenix => {
+                self.phoenix_base_e6 = self
+                    .phoenix_base_e6
+                    .checked_add(base_delta_e6)
+                    .ok_or(PrimeError::ArithmeticOverflow)?;
+                self.phoenix_entry_e6 = fill_price_e6;
+            }
+            VenueCode::Pacifica => {
+                self.pacifica_base_e6 = self
+                    .pacifica_base_e6
+                    .checked_add(base_delta_e6)
+                    .ok_or(PrimeError::ArithmeticOverflow)?;
+                self.pacifica_entry_e6 = fill_price_e6;
+            }
+            VenueCode::Backpack => {
+                self.backpack_base_e6 = self
+                    .backpack_base_e6
+                    .checked_add(base_delta_e6)
+                    .ok_or(PrimeError::ArithmeticOverflow)?;
+                self.backpack_entry_e6 = fill_price_e6;
+            }
+            VenueCode::Imperial => {
+                self.imperial_base_e6 = self
+                    .imperial_base_e6
+                    .checked_add(base_delta_e6)
+                    .ok_or(PrimeError::ArithmeticOverflow)?;
+                self.imperial_entry_e6 = fill_price_e6;
+            }
+        }
+        self.last_mark_e6 = fill_price_e6;
+        Ok(())
+    }
+}
+
 /// Per-user unified cross-venue margin account PDA (`[b"margin", owner]`).
+/// Uses heap-allocated `Vec<MarketExposure>` (capped at `MAX_MARKETS = 24`) to stay
+/// well within Solana's 4096-byte sBPF stack frame limit.
 #[derive(Debug, Clone, BorshSerialize, BorshDeserialize, PartialEq, Eq)]
 pub struct UserMarginAccount {
     pub initialized: bool,
     pub owner: [u8; 32],
     /// Unified USDC collateral balance (6 decimals, 1 USDC = 1_000_000).
     pub collateral_usdc: i64,
-    /// Realized PnL accumulated across venues (6 decimals).
+    /// Realized PnL accumulated across all 4 venues (6 decimals).
     pub realized_pnl_usdc: i64,
-    /// Monotonic nonce for Pacifica keeper attestations (replay protection).
+    /// Monotonic nonce for keeper attestations (replay protection).
     pub pacifica_attestation_nonce: u64,
-    pub positions: [MarketExposure; MAX_MARKETS],
+    pub positions: Vec<MarketExposure>,
 }
 
 impl UserMarginAccount {
@@ -75,7 +149,7 @@ impl UserMarginAccount {
             collateral_usdc: 0,
             realized_pnl_usdc: 0,
             pacifica_attestation_nonce: 0,
-            positions: [MarketExposure::default(); MAX_MARKETS],
+            positions: Vec::new(),
         }
     }
 
@@ -98,6 +172,14 @@ impl UserMarginAccount {
             };
             return Ok(&mut self.positions[idx]);
         }
-        Err(PrimeError::MaxMarketsExceeded.into())
+        if self.positions.len() >= MAX_MARKETS {
+            return Err(PrimeError::MaxMarketsExceeded.into());
+        }
+        self.positions.push(MarketExposure {
+            market_id,
+            active: true,
+            ..Default::default()
+        });
+        Ok(self.positions.last_mut().unwrap())
     }
 }
